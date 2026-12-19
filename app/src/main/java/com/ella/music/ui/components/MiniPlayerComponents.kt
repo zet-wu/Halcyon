@@ -600,8 +600,8 @@ private fun AutoScrollingMiniText(
                                         0f to Color.Transparent,
                                         1f to highlightedColor
                                     ),
-                                    startX = highlightLeft,
-                                    endX = solidHighlightLeft
+                                    startX = miniPlayerGradientTextX(highlightLeft, offsetPx),
+                                    endX = miniPlayerGradientTextX(solidHighlightLeft, offsetPx)
                                 ),
                                 topLeft = topLeft
                             )
@@ -653,8 +653,8 @@ private fun AutoScrollingMiniText(
                                         0f to highlightedColor,
                                         1f to Color.Transparent
                                     ),
-                                    startX = solidHighlightRight,
-                                    endX = highlightRight
+                                    startX = miniPlayerGradientTextX(solidHighlightRight, offsetPx),
+                                    endX = miniPlayerGradientTextX(highlightRight, offsetPx)
                                 ),
                                 topLeft = topLeft
                             )
@@ -665,6 +665,9 @@ private fun AutoScrollingMiniText(
         }
     }
 }
+
+// drawText translates the brush along with the text by -offsetPx; clips stay in viewport space.
+internal fun miniPlayerGradientTextX(viewportX: Float, offsetPx: Float): Float = viewportX + offsetPx
 
 /** Timing data for a displayed mini-player lyric line. */
 data class MiniPlayerLyricTiming(

@@ -13,6 +13,29 @@ import org.junit.Test
 class MiniPlayerWordSweepTest {
 
     @Test
+    fun ltrGradientStaysInsideViewportFeatherWhileScrolling() {
+        // The recorded 88px scroll puts the text's 205.33px fill edge at 117.33px.
+        assertGradientTracksViewport(startX = 84.93f, endX = 117.33f)
+    }
+
+    @Test
+    fun rtlGradientStaysInsideMirroredViewportFeatherWhileScrolling() {
+        // Mirror the LTR interval in a 240px viewport; drawText still shifts left.
+        assertGradientTracksViewport(startX = 122.67f, endX = 155.07f)
+    }
+
+    private fun assertGradientTracksViewport(startX: Float, endX: Float) {
+        for (offsetPx in listOf(0f, 16.2f, 32.4f, 88f)) {
+            val textStartX = miniPlayerGradientTextX(startX, offsetPx)
+            val textEndX = miniPlayerGradientTextX(endX, offsetPx)
+
+            assertEquals(startX, textStartX - offsetPx, 0.001f)
+            assertEquals(endX, textEndX - offsetPx, 0.001f)
+            assertEquals(32.4f, textEndX - textStartX, 0.001f)
+        }
+    }
+
+    @Test
     fun hanabiWordGapKeepsHighlightAnchoredWithoutBleedingIntoNextWord() {
         // 花火: word 0 ends at 00:25.337, word 1 starts at 00:25.637
         val words = listOf(
