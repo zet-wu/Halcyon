@@ -166,7 +166,8 @@ internal class XiaomiSuperIslandLyricBridge(
         line: LyricLine,
         positionMs: Long,
         durationMs: Long,
-        artwork: Bitmap?
+        artwork: Bitmap?,
+        artworkRevision: Long = 0L
     ) {
         if (!enabled) return
         pauseDismissJob?.cancel()
@@ -197,6 +198,7 @@ internal class XiaomiSuperIslandLyricBridge(
             displayLyric,
             fullLyric,
             activeSettings.hashCode(),
+            artworkRevision,
             accentColor
         ).joinToString("|")
         synchronized(this) {

@@ -16,7 +16,7 @@ plugins {
     alias(libs.plugins.kotlinSerialization)
 }
 
-val appVersionName = "1.3.2-beta1"
+val appVersionName = "1.3.2-beta2"
 val originOsTestBuild = providers.gradleProperty("ellaOriginOsTest").orNull == "true"
 val supportedAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
 val configuredAbis = providers.gradleProperty("ellaAbi")
@@ -145,7 +145,7 @@ android {
         applicationId = if (originOsTestBuild) "com.kifranei.halcyon.player.kano" else "com.kifranei.halcyon.player"
         minSdk = 29
         targetSdk = 37
-        versionCode = 42
+        versionCode = 43
         versionName = appVersionName + if (originOsTestBuild) "-originos-test" else ""
         externalNativeBuild {
             cmake {

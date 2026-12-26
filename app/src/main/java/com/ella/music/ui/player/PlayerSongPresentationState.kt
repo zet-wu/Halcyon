@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 internal data class PlayerSongPresentationState(
+    val artwork: PlayerArtworkState,
     val embeddedCover: Bitmap?,
     val paletteBitmap: Bitmap?,
     val palette: PlayerPalette,
@@ -54,8 +55,19 @@ internal fun rememberPlayerSongPresentationState(
     // Reusing these states across songs showed the previous cover beside the new title.
     var embeddedCover by remember(songKey, artworkGeneration) { mutableStateOf<Bitmap?>(null) }
     var paletteBitmap by remember(songKey, artworkGeneration) { mutableStateOf<Bitmap?>(null) }
-    var palettePair by remember(songKey, artworkGeneration, playerLight) { mutableStateOf(paletteDefault to paletteDefault) }
+    var original by remember(songKey, artworkGeneration) { mutableStateOf<Any?>(null) }
+    var resolvingOriginal by remember(songKey, artworkGeneration) { mutableStateOf(song != null) }
+    var resolvingBitmap by remember(songKey, artworkGeneration) { mutableStateOf(song != null) }
+    var resolvingPalette by remember(songKey, artworkGeneration) { mutableStateOf(song != null) }
+    var palettePair by remember(playerLight) { mutableStateOf(paletteDefault to paletteDefault) }
 
+    LaunchedEffect(songKey, artworkGeneration) {
+        if (song == null) return@LaunchedEffect
+        original = withContext(Dispatchers.IO) {
+            runCatching { playerViewModel.getOriginalCoverModel(song) }.getOrNull()
+        }
+        resolvingOriginal = false
+    }
     LaunchedEffect(songKey, shouldResolveLocalArtwork, artworkGeneration, playerLight) {
         if (songKey == null) {
             embeddedCover = null
@@ -74,15 +86,17 @@ internal fun rememberPlayerSongPresentationState(
                 }
             }.getOrNull()
         }
+        embeddedCover = loadedCover
+        resolvingBitmap = false
         val loadedPaletteBitmap = withContext(Dispatchers.IO) {
             loadedCover ?: song?.let { loadPaletteCoverBitmap(context, it) }
         }
         val loadedPalettePair = withContext(Dispatchers.Default) {
             PlayerPalette.pairFrom(loadedPaletteBitmap, playerLight)
         }
-        embeddedCover = loadedCover
         paletteBitmap = loadedPaletteBitmap
         palettePair = loadedPalettePair
+        resolvingPalette = false
     }
     val audioInfo = rememberPlayerAudioInfo(context, song, playerViewModel)
     val tagInfo = androidx.compose.runtime.key(songKey) {
@@ -102,7 +116,16 @@ internal fun rememberPlayerSongPresentationState(
             .ifBlank { tagInfo?.displayComment.orEmpty() }
     }
 
+    // Wait for both lookups before declaring a missing cover. Prefer the original over a
+    // decoded thumbnail, including for long-press previews.
+    val model = preferredCoverPreviewModel(
+        originalModel = original,
+        decodedFallback = if (resolvingOriginal || resolvingBitmap) null else resolveCoverPreviewModel(song, embeddedCover)
+    )
     return PlayerSongPresentationState(
+        artwork = rememberPlayerArtwork(
+            song, model, resolvingOriginal || resolvingBitmap, embeddedCover ?: paletteBitmap, resolvingPalette
+        ),
         embeddedCover = embeddedCover,
         paletteBitmap = paletteBitmap,
         palette = palettePair.first,

@@ -846,7 +846,9 @@ class MusicRepository(private val context: Context) {
         sourceMode: Int
     ): com.ella.music.data.lyrics.document.LoadedLyrics? = lyricsManager.reloadLoadedLyrics(neteaseLyricsSong(song), sourceMode)
 
-    suspend fun getLyricFormatAvailability(song: Song): LyricFormatAvailability = lyricsManager.getLyricFormatAvailability(song)
+    internal fun awaitingLyricMetadata(song: Song): Boolean = lyricsManager.awaitingLyricMetadata(song)
+
+    suspend fun getLyricFormatAvailability(song: Song, refresh: Boolean = false): LyricFormatAvailability = lyricsManager.getLyricFormatAvailability(song, refresh)
 
     internal suspend fun reloadLoadedLyricsByFormat(
         song: Song,

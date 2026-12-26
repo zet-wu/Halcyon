@@ -42,14 +42,7 @@ internal fun ClassicSplitLandscapePlayer(
     val lyricFocusPosition by settings.playerLyricFocusPosition.collectAsState(
         initial = LocalAppleMusicLyricsViewPreferences.current?.focusPosition
             ?: com.ella.music.data.SettingsManager.DEFAULT_PLAYER_LYRIC_FOCUS_POSITION)
-    val backgroundCover by produceState<Bitmap?>(embeddedCover ?: paletteBitmap,
-        song?.playlistIdentityKey(), song?.coverUrl, song?.dateModified, embeddedCover, paletteBitmap) {
-        value = embeddedCover?.takeUnless { it.isRecycled } ?: paletteBitmap?.takeUnless { it.isRecycled }
-        if (value == null && song != null) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            com.ella.music.data.repository.MusicRepository.getInstance(context)
-                .getCoverArtBitmap(song, 512, com.ella.music.data.repository.CoverUsage.Player)
-        }
-    }
+    val backgroundCover = embeddedCover ?: paletteBitmap
     // The existing AM/Beautiful pipeline takes its colors from the real cover. A neutral wash
     // cannot introduce the old palette's unrelated dominant hue into that textured background.
     val neutral = if (palette.isLight) Color.White else Color.Black

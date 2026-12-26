@@ -75,7 +75,7 @@ internal fun LandscapeCoverModeBackground(
     val musicVideoSource = dynamicCoverSource?.takeIf { it.preferLandscapeBackground }
     // Same retention as SharedPlayerPageBackground: a null cover mid-swap must not collapse the
     // flow surface, or every track change restarts it on a blank frame.
-    val retainedFlowCover = rememberRetainedFlowCover(embeddedCover ?: paletteBitmap)
+    val retainedFlowCover = playerFlowCover(embeddedCover ?: paletteBitmap)
     Box(modifier = modifier.background(if (musicVideoSource != null) Color.Black else palette.middle)) {
         if (musicVideoSource != null) {
             val context = LocalContext.current
@@ -291,6 +291,15 @@ internal fun LandscapeStackCoverImage(
     embeddedCover: Bitmap?,
     modifier: Modifier = Modifier
 ) {
+    val artwork = currentPlayerArtwork(song)
+    if (artwork != null) {
+        if (artwork.frame != null) {
+            androidx.compose.foundation.Image(artwork.frame, null, modifier, contentScale = ContentScale.Fit)
+        } else {
+            DefaultAlbumCover(modifier = modifier)
+        }
+        return
+    }
     val context = LocalContext.current
     val repository = remember(context) { MusicRepository.getInstance(context) }
     val albumArtUri = remember(song.albumId) {

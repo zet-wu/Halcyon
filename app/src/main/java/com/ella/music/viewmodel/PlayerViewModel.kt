@@ -15,17 +15,10 @@ import com.ella.music.data.lastfm.ListeningHistorySource
 import com.ella.music.data.PlaylistStore
 import com.ella.music.data.PlaybackStatsStore
 import com.ella.music.data.SettingsManager
-import com.ella.music.ui.player.interludes
-import com.ella.music.data.lyrics.display.PlaybackDisplayPreferences
-import com.ella.music.data.lyrics.display.PreparedPlaybackLyrics
-import com.ella.music.data.lyrics.display.preparePlaybackLyrics
-import com.ella.music.data.lyrics.document.LoadedLyrics
 import com.ella.music.data.model.LyricLine
-import java.util.concurrent.atomic.AtomicLong
 import com.ella.music.data.model.Song
 import com.ella.music.data.model.UserPlaylist
 import com.ella.music.data.model.playlistIdentityKey
-import com.ella.music.data.model.shiftedBy
 import com.ella.music.data.remote.OpenSubsonicCollectionsStore
 import com.ella.music.data.remote.NavidromeService
 import com.ella.music.data.remote.RemoteMusicProvider
@@ -33,9 +26,17 @@ import com.ella.music.data.remote.SavedRemoteServer
 import com.ella.music.data.remote.isSubsonicLike
 import com.ella.music.data.repository.CoverUsage
 import com.ella.music.data.repository.MusicRepository
-import com.ella.music.data.repository.isWebDavRemoteSong
 import com.ella.music.data.repository.isFileLibraryRemoteSong
 import com.ella.music.player.DesktopLyricBridge
+import com.ella.music.player.PlaybackLyricCoordinator
+import com.ella.music.player.LyricPlaybackTarget
+import com.ella.music.player.LyricPagePhase
+import com.ella.music.player.lyricPagePhase
+import com.ella.music.player.lyricSourceIdentity
+import com.ella.music.player.LyricNotificationArtwork
+import com.ella.music.player.selectPublishedLyricsForSong
+import com.ella.music.player.LyricPreparationIntent
+import com.ella.music.player.PlaybackLyricStore
 import com.ella.music.player.ExoPlayerManager
 import com.ella.music.player.LyricGetterBridge
 import com.ella.music.player.LiveLyricNotificationBridge
@@ -74,7 +75,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-private const val LYRIC_POSITION_BACKWARD_DRIFT_TOLERANCE_MS = 600L
 // Compose lyrics interpolate between position samples on the display clock. 10 Hz is therefore
 // visually smooth while avoiding a 20 Hz controller query / bridge dispatch loop all day.
 private const val PLAYBACK_POSITION_UPDATE_INTERVAL_MS = 100L
@@ -232,35 +232,19 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
         .stateIn(viewModelScope, SharingStarted.Eagerly, playlistStore.favoriteSongKeys())
 
-    private val _loadedLyrics = MutableStateFlow<LoadedLyrics?>(null)
-    private val _preparedLyrics = MutableStateFlow(PreparedPlaybackLyrics.EMPTY)
-    private val _lyrics = MutableStateFlow<List<LyricLine>>(emptyList())
-    private val lyricLoadVersion = AtomicLong(0L)
-    private var ignoreLyricHeaderTags = false
     private var lastCompactLyricIndex = -1
     private var lastCompactVocalRole = CompactVocalRole.PRIMARY
-    /**
-     * The backing lyric list is intentionally retained while a replacement is loaded so a
-     * transient controller emission does not blank every surface.  It must not, however, be
-     * presented for the new song.  Keep the identity beside the list and expose only a matching
-     * list to Compose and other consumers.
-     */
-    private val _lyricsSongKey = MutableStateFlow<String?>(null)
-    val lyrics: StateFlow<List<LyricLine>> = combine(
-        currentSong,
-        _lyrics,
-        _lyricsSongKey
-    ) { song, lines, loadedSongKey ->
-        if (song != null && loadedSongKey == song.lyricIdentityKey()) lines else emptyList()
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    private val _lyricsLoading = MutableStateFlow(false)
-    val lyricsLoading: StateFlow<Boolean> = combine(
-        currentSong,
-        _lyricsLoading,
-        _lyricsSongKey
-    ) { song, loading, loadedSongKey ->
-        song != null && (loading || loadedSongKey != song.lyricIdentityKey())
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    private val lyricState = combine(currentSong, PlaybackLyricStore.state) { song, published ->
+        val key = song?.lyricSourceIdentity()
+        val content = selectPublishedLyricsForSong(key, published)
+        content to lyricPagePhase(key, content)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null to LyricPagePhase.Ready)
+    private val currentContent = lyricState.map { it.first }
+
+    val lyrics = currentContent.map { it?.prepared?.lines.orEmpty() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val lyricsLoading = lyricState.map { it.second != LyricPagePhase.Ready }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
     private val _currentLyricOffsetMs = MutableStateFlow(0L)
     val currentLyricOffsetMs: StateFlow<Long> = _currentLyricOffsetMs.asStateFlow()
 
@@ -305,18 +289,20 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     queued
                 }
             }
-            playerManager.replacePlaylistPreservingQueueLock(updatedQueue, currentIndex)
-            playerManager.seekTo(position)
-            if (!wasPlaying) playerManager.pause()
+            playerManager.replacePlaylistPreservingQueueLock(
+                songs = updatedQueue,
+                startIndex = currentIndex,
+                startPositionMs = position,
+                startPlayback = wasPlaying
+            )
         }
     }
 
-    private val _lyricFormatAvailability = MutableStateFlow(MusicRepository.LyricFormatAvailability())
-    val lyricFormatAvailability: StateFlow<MusicRepository.LyricFormatAvailability> =
-        _lyricFormatAvailability.asStateFlow()
-
-    private val _preferTtmlLyrics = MutableStateFlow<Boolean?>(null)
-    val preferTtmlLyrics: StateFlow<Boolean?> = _preferTtmlLyrics.asStateFlow()
+    private val currentFormat = combine(currentSong, PlaybackLyricStore.formatState) { song, format ->
+        format.takeIf { song != null && song.lyricSourceIdentity() == format.songKey }
+    }
+    val preferTtmlLyrics = currentFormat.map { it?.preferTtml }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private val _currentLyricIndex = MutableStateFlow(-1)
     val currentLyricIndex: StateFlow<Int> = _currentLyricIndex.asStateFlow()
@@ -333,29 +319,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val _showLyricRuby = MutableStateFlow(true)
     val showLyricRuby: StateFlow<Boolean> = _showLyricRuby.asStateFlow()
 
-    val songHasLyricRuby: StateFlow<Boolean> = combine(
-        currentSong,
-        _preparedLyrics,
-        _lyricsSongKey
-    ) { song, prepared, loadedSongKey ->
-        song != null && loadedSongKey == song.lyricIdentityKey() && prepared.songHasRuby
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
-
-    val songHasLyricPronunciation: StateFlow<Boolean> = combine(
-        currentSong,
-        _preparedLyrics,
-        _lyricsSongKey
-    ) { song, prepared, loadedSongKey ->
-        song != null && loadedSongKey == song.lyricIdentityKey() && prepared.songHasPronunciation
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
-
-    val songHasLyricTranslation: StateFlow<Boolean> = combine(
-        currentSong,
-        _preparedLyrics,
-        _lyricsSongKey
-    ) { song, prepared, loadedSongKey ->
-        song != null && loadedSongKey == song.lyricIdentityKey() && prepared.songHasTranslation
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    val songHasLyricRuby = currentContent.map { it?.prepared?.songHasRuby == true }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    val songHasLyricPronunciation = currentContent.map { it?.prepared?.songHasPronunciation == true }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    val songHasLyricTranslation = currentContent.map { it?.prepared?.songHasTranslation == true }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val _locateCurrentSongRequest = MutableStateFlow(0)
     val locateCurrentSongRequest: StateFlow<Int> = _locateCurrentSongRequest.asStateFlow()
@@ -383,7 +352,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var lastSentPlayingState: Boolean? = null
     private var lastTickerPayload: Pair<String, String?>? = null
     private var lastLiveUpdateLyricPayload: LiveLyricNotificationState? = null
-    private var liveUpdateArtwork: Bitmap? = null
+    private val liveUpdateArtwork = LyricNotificationArtwork<Bitmap>()
 
     /**
      * NetEase (and other online) songs have no embedded art: their cover is a URL. Load it through
@@ -426,21 +395,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var desktopLyricStatusBarHideWhenPausedEnabled = false
     private var superLyricTranslationEnabled = true
     private var superLyricPronunciationEnabled = false
-    private var lyricSourceMode = SettingsManager.LYRIC_SOURCE_AUTO
-    private var lyricOffsetOverrides = emptyMap<String, Long>()
-    private var lyricBlacklistRules = emptyList<LyricBlacklistRule>()
-    private var hideLyricExtraInfo = true
-    private var lyricOpeningTemplate = ""
-    private var lyricOpeningAsFallback = false
+    private var lyricLineEndHoldMs = SettingsManager.DEFAULT_LYRIC_LINE_END_HOLD_MS
     private var appliedDecoderMode: Int? = null
-    private var appliedLyricSourceMode: Int? = null
     private var previousButtonAction = SettingsManager.PREVIOUS_BUTTON_PREVIOUS
     private var pausedSwitchMode = SettingsManager.PAUSED_SWITCH_MODE_KEEP_PAUSED
     private var manualSeekAfterPreviousButton = false
     private var lastBluetoothLyricPayload: Pair<String, String?>? = null
     private var bluetoothLyricRetryJob: Job? = null
     private var externalLyricResendJob: Job? = null
-    private var loadedLyricSongKey: String? = null
     private var lastLyricPositionSongKey: String? = null
     private var lastLyricPositionMs: Long = 0L
     private var suppressLeadingZeroLyric = false
@@ -451,8 +413,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Return lyrics only when the list belongs to the currently playing song. */
     private fun loadedLyricsForCurrentSong(): List<LyricLine> {
-        val songKey = currentSong.value?.lyricIdentityKey() ?: return emptyList()
-        return _lyrics.value.takeIf { _lyricsSongKey.value == songKey }.orEmpty()
+        val songKey = currentSong.value?.lyricSourceIdentity() ?: return emptyList()
+        return selectPublishedLyricsForSong(songKey, PlaybackLyricStore.state.value)?.prepared?.lines.orEmpty()
     }
 
     init {
@@ -483,12 +445,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         playbackSettingsBridge.initAudioFocusMode()
         playbackSettingsBridge.initPlaybackOutputSettings()
         playbackSettingsBridge.initReplayGain()
-        initLyricSourceMode()
-        initLyricLineBlacklist()
-        initLyricExtraInfoFilter()
-        initLyricHeaderTagFilter()
+        initServiceLyricCoordinator()
         initLyricOffsetOverrides()
-        initLyricOpeningTemplate()
+        initLyricLineEndHoldMs()
         playbackSettingsBridge.initBluetoothAutoPlay()
         playbackSettingsBridge.initExternalPlaybackSync()
         lazyOnlineQueueController.observePlaybackEnd()
@@ -838,94 +797,71 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun initLyricSourceMode() {
+    private fun initServiceLyricCoordinator() {
         viewModelScope.launch {
-            settingsManager.lyricSourceMode.distinctUntilChanged().collect { mode ->
-                val safeMode = mode.coerceIn(SettingsManager.LYRIC_SOURCE_AUTO, SettingsManager.LYRIC_SOURCE_EMBEDDED)
-                if (appliedLyricSourceMode == null) {
-                    appliedLyricSourceMode = safeMode
-                    lyricSourceMode = safeMode
+            currentSong.collect { song ->
+                PlaybackLyricCoordinator.update(
+                    getApplication(), this@PlayerViewModel,
+                    LyricPlaybackTarget(PlaybackLyricCoordinator.CONTROLLER_INSTANCE, song)
+                )
+            }
+        }
+        viewModelScope.launch {
+            var previousKey: String? = null
+            var previousLines = emptyList<LyricLine>()
+            // A clock handoff changes only the instance. The externally visible content is unchanged.
+            currentContent.distinctUntilChanged { a, b -> a?.version == b?.version }.collect { published ->
+                val activeSong = currentSong.value
+                if (published == null || published.loading || activeSong == null ||
+                    published.songKey != activeSong.lyricSourceIdentity()
+                ) {
+                    previousKey = null
+                    _currentLyricIndex.value = -1
+                    OriginOsMediaIslandLyrics.clear()
                     return@collect
                 }
-                if (appliedLyricSourceMode == safeMode) return@collect
-                appliedLyricSourceMode = safeMode
-                lyricSourceMode = safeMode
-                currentSong.value?.let { reloadLyrics(it, force = true) }
+                val nextLyrics = published.prepared.lines
+                val lyricsChanged = previousKey != published.songKey || previousLines != nextLyrics
+                previousKey = published.songKey
+                previousLines = nextLyrics
+                if (lyricsChanged) {
+                    _currentLyricIndex.value = -1
+                    lastCompactLyricIndex = -1
+                    lastCompactVocalRole = CompactVocalRole.PRIMARY
+                    suppressLeadingZeroLyric = true
+                    updateCurrentLyricIndex()
+                    lastTickerPayload = null
+                    lastLiveUpdateLyricPayload = null
+                    lastBluetoothLyricPayload = null
+                }
+                if (lyriconBridge.isEnabled()) lyriconBridge.sendSong(activeSong, nextLyrics)
+                superLyricBridge.sendSong(activeSong)
+                if (nextLyrics.isEmpty()) {
+                    clearExternalLyrics(clearLyricon = false, clearSuperLyricSong = false)
+                } else if (lyricsChanged) {
+                    if (tickerBridge.isEnabled()) resendTickerLyric(force = true)
+                    if (liveUpdateLyricEnabled) resendLiveUpdateLyric(force = true)
+                    if (desktopLyricBridge.isEnabled()) resendDesktopLyric()
+                    if (superLyricBridge.isEnabled()) resendSuperLyric(force = true)
+                    if (lyricGetterBridge.isEnabled()) resendLyricGetter(force = true)
+                    if (bluetoothLyricEnabled) resendBluetoothLyric(force = true)
+                    scheduleExternalLyricResend()
+                }
             }
         }
     }
 
     private fun initLyricOffsetOverrides() {
         viewModelScope.launch {
-            settingsManager.lyricOffsetOverrides.distinctUntilChanged().collect { overrides ->
-                lyricOffsetOverrides = overrides
-                applyCurrentLyricOffset(notifyExternal = true)
-            }
+            combine(currentContent, settingsManager.lyricOffsetOverrides) { content, offsets ->
+                content?.offsetKey?.let { offsets[it] } ?: 0L
+            }.collect { _currentLyricOffsetMs.value = it }
         }
     }
 
-    private fun initLyricLineBlacklist() {
+    private fun initLyricLineEndHoldMs() {
         viewModelScope.launch {
-            var initialized = false
-            settingsManager.lyricLineBlacklist.distinctUntilChanged().collect { rules ->
-                lyricBlacklistRules = rules.map(::LyricBlacklistRule)
-                if (!initialized) {
-                    initialized = true
-                    applyCurrentLyricOffset(notifyExternal = false)
-                    return@collect
-                }
-                applyCurrentLyricOffset(notifyExternal = true)
-            }
-        }
-    }
-
-    private fun initLyricExtraInfoFilter() {
-        viewModelScope.launch {
-            var initialized = false
-            settingsManager.hideLyricExtraInfo.distinctUntilChanged().collect { enabled ->
-                hideLyricExtraInfo = enabled
-                if (!initialized) {
-                    initialized = true
-                    applyCurrentLyricOffset(notifyExternal = false)
-                    return@collect
-                }
-                applyCurrentLyricOffset(notifyExternal = true)
-            }
-        }
-    }
-
-    private fun initLyricOpeningTemplate() {
-        viewModelScope.launch {
-            var initialized = false
-            combine(
-                settingsManager.lyricOpeningTemplate,
-                settingsManager.lyricOpeningAsFallback
-            ) { template, fallback ->
-                template to fallback
-            }.distinctUntilChanged().collect { (template, fallback) ->
-                lyricOpeningTemplate = template
-                lyricOpeningAsFallback = fallback
-                if (!initialized) {
-                    initialized = true
-                    applyCurrentLyricOffset(notifyExternal = false)
-                    return@collect
-                }
-                applyCurrentLyricOffset(notifyExternal = true)
-            }
-        }
-    }
-
-    private fun initLyricHeaderTagFilter() {
-        viewModelScope.launch {
-            var initialized = false
-            settingsManager.ignoreLyricHeaderTags.distinctUntilChanged().collect { ignore ->
-                ignoreLyricHeaderTags = ignore
-                if (!initialized) {
-                    initialized = true
-                    return@collect
-                }
-                currentSong.value?.let { song -> reloadLyrics(song, force = true) }
-            }
+            settingsManager.lyricLineEndHoldMs.collect { lyricLineEndHoldMs = it }
         }
     }
 
@@ -961,7 +897,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val target = compactLyricIndexAt(
             positionMs = effectiveLyricPositionMs(),
             lyrics = currentLyrics,
-            suppressLeadingZero = suppressLeadingZeroLyric
+            suppressLeadingZero = suppressLeadingZeroLyric,
+            lineEndHoldMs = lyricLineEndHoldMs
         )
         val payload = currentLyrics.bluetoothPayloadAt(
             index = target.index,
@@ -1004,7 +941,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     if (lyriconBridge.isEnabled()) {
                         lyriconBridge.sendPosition(playerManager.currentPosition.value)
                     }
-                    updateDesktopLyricFrame()
                 }.onFailure { error ->
                     AppLogStore.warn(
                         getApplication(),
@@ -1044,16 +980,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     // wiping lyrics so a flicker does not blank the player and lyric page.
                     delay(280L)
                     if (playerManager.currentSong.value != null) return@collectLatest
-                    loadedLyricSongKey = null
-                    _lyricsSongKey.value = null
-                    liveUpdateArtwork = null
+                    liveUpdateArtwork.begin(null)
                     suppressLeadingZeroLyric = false
-                    lyricLoadVersion.incrementAndGet()
-                    _lyricsLoading.value = false
-                    _loadedLyrics.value = null
-                    _preparedLyrics.value = PreparedPlaybackLyrics.EMPTY
-                    _lyrics.value = emptyList()
-                    _currentLyricOffsetMs.value = 0L
                     _currentLyricIndex.value = -1
                     lastCompactLyricIndex = -1
                     lastCompactVocalRole = CompactVocalRole.PRIMARY
@@ -1097,55 +1025,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         lastFmHistoryStore.updateNowPlaying(activeSong)
                     }
                 }
-                val loadedKey = activeSong.lyricIdentityKey()
-                if (_lyricsSongKey.value != loadedKey) {
-                    // Keep the backing list for a possible transient controller emission, but
-                    // invalidate its presentation immediately so the previous song's lines can
-                    // never be rendered under the new title while the async lookup is running.
-                    _lyricsSongKey.value = null
-                    _currentLyricIndex.value = -1
-                }
-                if (loadedLyricSongKey == loadedKey &&
-                    _lyricsSongKey.value == loadedKey &&
-                    _lyrics.value.isNotEmpty()
-                ) {
-                    updateCurrentLyricIndex()
-                    return@collectLatest
-                }
-                val requestVersion = lyricLoadVersion.incrementAndGet()
-                suppressLeadingZeroLyric = true
-                _lyricsLoading.value = true
-                // Retain the previous lines in the backing state while the replacement arrives;
-                // _lyricsSongKey keeps them hidden from the page and bridges during this window.
-                val loadedLyrics = try {
-                    repository.getLoadedLyrics(activeSong, lyricSourceMode)
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Throwable) {
-                    AppLogStore.warn(
-                        getApplication(),
-                        "PlayerLyrics",
-                        "Failed to load lyrics for ${activeSong.title}",
-                        error
-                    )
-                    null
-                }
-                if (playerManager.currentSong.value?.lyricIdentityKey() != loadedKey ||
-                    lyricLoadVersion.get() != requestVersion
-                ) {
-                    // A newer emission normally re-runs this block and re-arms the flag, but a
-                    // transient identity mismatch without a follow-up emission would otherwise
-                    // leave the lyric page pinned on the loading state forever.
-                    if (lyricLoadVersion.get() == requestVersion) {
-                        _lyricsLoading.value = false
-                    }
-                    return@collectLatest
-                }
-                loadedLyricSongKey = loadedKey
-                setLoadedLyrics(activeSong, loadedLyrics, notifyExternal = false)
-                _lyricsLoading.value = false
-                // Artwork is a notification nicety; it must never pin the lyric page in a
-                // loading state, so it gets a bounded fetch after lyrics are committed.
+                // Notification artwork is independent of lyric publication.
+                val artworkRequest = liveUpdateArtwork.begin(activeSong)
                 val notificationArtwork = try {
                     withTimeoutOrNull(NOTIFICATION_ARTWORK_TIMEOUT_MS) {
                         withContext(Dispatchers.IO) {
@@ -1167,20 +1048,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     )
                     null
                 }
-                if (playerManager.currentSong.value?.lyricIdentityKey() != loadedKey) {
-                    _lyricsLoading.value = false
+                if (playerManager.currentSong.value?.lyricIdentityKey() != songKey) {
                     return@collectLatest
                 }
-                liveUpdateArtwork = notificationArtwork
-                val displayedLyrics = loadedLyricsForCurrentSong()
-
-                if (lyriconBridge.isEnabled()) {
-                    lyriconBridge.sendSong(activeSong, displayedLyrics)
-                }
-                if (displayedLyrics.isEmpty()) {
-                    clearExternalLyrics(clearLyricon = false, clearSuperLyricSong = false)
-                } else {
-                    scheduleExternalLyricResend()
+                if (liveUpdateArtwork.complete(artworkRequest, activeSong, notificationArtwork)) {
+                    if (liveUpdateLyricEnabled) resendLiveUpdateLyric(force = true)
+                    if (xiaomiSuperIslandLyricEnabled) resendXiaomiSuperIslandLyric()
                 }
             }
         }
@@ -1200,7 +1073,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 // Hydration may only have populated the remote cache. Force embedded/sidecar
                 // lyric lookup and format availability to run again.
-                reloadLyrics(enriched, force = true)
+                reloadLyrics(enriched)
             }
         }
     }
@@ -1244,7 +1117,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         if (!superLyricBridge.isEnabled() || !isPlaying.value) return
 
-        val line = lyrics.getOrNull(index)?.resolveForCompactVocalRole(vocalRole) ?: return
+        val line = lyrics.getOrNull(index) ?: return
         superLyricBridge.sendLyric(
             line = line,
             positionMs = currentPosition.value,
@@ -1253,8 +1126,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun updateCurrentLyricIndex() {
-        val songKey = currentSong.value?.lyricIdentityKey()
-        if (songKey == null || _lyricsSongKey.value != songKey) {
+        val songKey = currentSong.value?.lyricSourceIdentity()
+        val content = selectPublishedLyricsForSong(songKey, PlaybackLyricStore.state.value)
+        if (songKey == null || content == null || content.loading) {
             // The backing list may still contain the previous song while the replacement is being
             // fetched. Never advance/send that list against the new song's position.
             if (_currentLyricIndex.value != -1) _currentLyricIndex.value = -1
@@ -1272,7 +1146,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             lastLyricPositionMs = playerManager.currentPosition.value
             return
         }
-        val currentLyrics = _lyrics.value
+        val currentLyrics = content.prepared.lines
         if (currentLyrics.isEmpty()) {
             PlaybackWidgetUpdater.updateLyrics(
                 context = getApplication<Application>(),
@@ -1289,17 +1163,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        val position = playerManager.currentPosition.value
+        val position = playerManager.lyricPositionMs()
         val previousPosition = if (lastLyricPositionSongKey == songKey) lastLyricPositionMs else position
-        val effectivePosition = if (
-            isPlaying.value &&
-            previousPosition > position &&
-            previousPosition - position <= LYRIC_POSITION_BACKWARD_DRIFT_TOLERANCE_MS
-        ) {
-            previousPosition
-        } else {
-            position
-        }
+        val effectivePosition = position
         val loopedToStart = playerManager.repeatMode.value == Player.REPEAT_MODE_ONE &&
             previousPosition > 1_500L &&
             effectivePosition <= 750L &&
@@ -1308,7 +1174,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val indexResult = currentLyricIndexAt(
             positionMs = effectivePosition,
             lyrics = currentLyrics,
-            suppressLeadingZero = suppressLeadingZeroLyric
+            suppressLeadingZero = suppressLeadingZeroLyric,
+            lineEndHoldMs = lyricLineEndHoldMs
         )
         val index = indexResult.index
         if (!indexResult.suppressedLeadingZero) {
@@ -1317,7 +1184,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val compactTarget = compactLyricIndexAt(
             positionMs = effectivePosition,
             lyrics = currentLyrics,
-            suppressLeadingZero = suppressLeadingZeroLyric
+            suppressLeadingZero = suppressLeadingZeroLyric,
+            lineEndHoldMs = lyricLineEndHoldMs
         )
         val compactIndex = compactTarget.index
         val compactVocalRole = compactTarget.vocalRole
@@ -1348,7 +1216,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             sendLiveUpdateLyric(compactIndex, currentLyrics, effectivePosition, compactVocalRole)
             sendXiaomiSuperIslandLyric(compactIndex, currentLyrics, effectivePosition, compactVocalRole)
         }
-        val compactLine = currentLyrics.getOrNull(compactIndex)?.resolveForCompactVocalRole(compactVocalRole)
+        val compactLine = currentLyrics.getOrNull(compactIndex)
         PlaybackWidgetUpdater.updateLyrics(
             context = getApplication<Application>(),
             song = currentSong.value,
@@ -1378,21 +1246,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private suspend fun resendExternalLyrics(force: Boolean = false) {
         val song = currentSong.value ?: return
-        val songKey = song.lyricIdentityKey()
-        // Guard: if lyrics are loaded for a different song, skip this resend
-        if (loadedLyricSongKey != null && loadedLyricSongKey != songKey) return
-        if (_lyricsSongKey.value != songKey || _lyrics.value.isEmpty()) {
-            val requestVersion = lyricLoadVersion.incrementAndGet()
-            val loaded = repository.getLoadedLyrics(song, lyricSourceMode)
-            if (playerManager.currentSong.value?.lyricIdentityKey() != songKey ||
-                lyricLoadVersion.get() != requestVersion
-            ) return
-            loadedLyricSongKey = songKey
-            setLoadedLyrics(song, loaded, notifyExternal = false)
-        }
-        val songLyrics = loadedLyricsForCurrentSong()
-        // Re-verify after potential async fetch
-        if (playerManager.currentSong.value?.lyricIdentityKey() != songKey) return
+        val songKey = song.lyricSourceIdentity()
+        val content = selectPublishedLyricsForSong(songKey, PlaybackLyricStore.state.value) ?: return
+        if (content.loading) return // Publication will notify the bridges.
+        val songLyrics = content.prepared.lines
         lyriconBridge.sendSong(song, songLyrics)
         lyriconBridge.sendPlaybackState(isPlaying.value)
         lyriconBridge.sendPosition(currentPosition.value)
@@ -1413,7 +1270,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (force) lastTickerPayload = null
         val currentLyrics = loadedLyricsForCurrentSong()
         if (currentLyrics.isEmpty()) return
-        val target = compactLyricIndexAt(effectiveLyricPositionMs(), currentLyrics, suppressLeadingZeroLyric)
+        val target = compactLyricIndexAt(effectiveLyricPositionMs(), currentLyrics, suppressLeadingZeroLyric, lyricLineEndHoldMs)
         sendTickerLyric(target.index, currentLyrics, target.vocalRole)
     }
 
@@ -1423,7 +1280,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val currentLyrics = loadedLyricsForCurrentSong()
         if (currentLyrics.isEmpty()) return
         val position = effectiveLyricPositionMs()
-        val target = compactLyricIndexAt(position, currentLyrics, suppressLeadingZeroLyric)
+        val target = compactLyricIndexAt(position, currentLyrics, suppressLeadingZeroLyric, lyricLineEndHoldMs)
         sendLiveUpdateLyric(
             index = target.index,
             lyrics = currentLyrics,
@@ -1437,7 +1294,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val currentLyrics = loadedLyricsForCurrentSong()
         if (currentLyrics.isEmpty()) return
         val position = effectiveLyricPositionMs()
-        val target = compactLyricIndexAt(position, currentLyrics, suppressLeadingZeroLyric)
+        val target = compactLyricIndexAt(position, currentLyrics, suppressLeadingZeroLyric, lyricLineEndHoldMs)
         sendXiaomiSuperIslandLyric(
             index = target.index,
             lyrics = currentLyrics,
@@ -1454,13 +1311,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         if (!xiaomiSuperIslandLyricEnabled || !isPlaying.value) return
         val song = currentSong.value ?: return
-        val line = lyrics.getOrNull(index)?.resolveForCompactVocalRole(vocalRole) ?: return
+        val line = lyrics.getOrNull(index) ?: return
+        val artwork = liveUpdateArtwork.forSong(song)
         xiaomiSuperIslandLyricBridge.sendLyric(
             song = song,
             line = line,
             positionMs = positionMs,
             durationMs = duration.value,
-            artwork = liveUpdateArtwork
+            artwork = artwork?.image,
+            artworkRevision = artwork?.revision ?: 0L
         )
     }
 
@@ -1472,7 +1331,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         if (!liveUpdateLyricEnabled || !playerManager.isPlaying.value) return
         val song = currentSong.value ?: return
-        val line = lyrics.getOrNull(index)?.resolveForCompactVocalRole(vocalRole) ?: return
+        val line = lyrics.getOrNull(index) ?: return
         val display = buildLiveLyricNotificationText(
             line = line,
             mode = liveUpdateLyricMode,
@@ -1518,76 +1377,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             allowLongCompactLyric = if (preserveFullLyric) false else display.allowLongCompactLyric,
             preserveCompactLyric = preserveFullLyric,
             secondaryLyric = secondaryLyric,
-            artwork = liveUpdateArtwork
+            artwork = liveUpdateArtwork.forSong(song)?.image
         )
-    }
-
-    private var desktopInterludeLyrics: List<LyricLine>? = null
-    private var desktopInterludeWindows = emptyList<com.ella.music.ui.player.AppleMusicInterlude>()
-
-    private fun desktopInterludeAt(lyrics: List<LyricLine>, position: Long): com.ella.music.ui.player.AppleMusicInterlude? {
-        if (desktopInterludeLyrics !== lyrics) {
-            desktopInterludeLyrics = lyrics
-            desktopInterludeWindows = lyrics.interludes()
-        }
-        return desktopInterludeWindows.firstOrNull { it.isActiveAt(position) }
     }
 
     private fun resendDesktopLyric() {
-        if (!desktopLyricBridge.isEnabled()) return
-        if (activeDesktopLyricHideWhenPaused() && !isPlaying.value) return
-        val currentLyrics = loadedLyricsForCurrentSong()
-        if (currentLyrics.isEmpty()) return
-        val position = effectiveLyricPositionMs()
-        val index = compactLyricIndexAt(position, currentLyrics, suppressLeadingZeroLyric).index
-        desktopLyricBridge.sendLyric(
-            line = currentLyrics.getOrNull(index),
-            positionMs = position,
-            showTranslation = _showLyricTranslation.value,
-            showPronunciation = _showLyricPronunciation.value,
-            interlude = desktopInterludeAt(currentLyrics, position),
-            songHasPronunciation = desktopLyricSetHasPronunciation(currentLyrics),
-            songHasTranslation = desktopLyricSetHasTranslation(currentLyrics),
-            showRuby = _showLyricRuby.value
-        )
+        desktopLyricBridge.updatePresentation(_showLyricTranslation.value, _showLyricPronunciation.value, _showLyricRuby.value)
     }
 
-    private fun updateDesktopLyricFrame() {
-        if (!desktopLyricBridge.isEnabled()) return
-        if (activeDesktopLyricHideWhenPaused() && !isPlaying.value) return
-        val currentLyrics = loadedLyricsForCurrentSong()
-        val position = effectiveLyricPositionMs()
-        val index = compactLyricIndexAt(position, currentLyrics, suppressLeadingZeroLyric).index
-        desktopLyricBridge.sendLyric(
-            line = currentLyrics.getOrNull(index),
-            positionMs = position,
-            showTranslation = _showLyricTranslation.value,
-            showPronunciation = _showLyricPronunciation.value,
-            interlude = desktopInterludeAt(currentLyrics, position),
-            songHasPronunciation = desktopLyricSetHasPronunciation(currentLyrics),
-            songHasTranslation = desktopLyricSetHasTranslation(currentLyrics),
-            showRuby = _showLyricRuby.value
-        )
-    }
-
-    // The floating desktop lyric reserves secondary rows so the original text never shifts when
-    // a line lacks a row other lines have (#727). Only report presence the user opted to display:
-    // the view reserves slots unconditionally once a flag says the song has them.
-    private fun desktopLyricSetHasPronunciation(lyrics: List<LyricLine>): Boolean =
-        lyrics.any { !it.pronunciation.isNullOrBlank() || it.pronunciationWords.isNotEmpty() }
-
-    private fun desktopLyricSetHasTranslation(lyrics: List<LyricLine>): Boolean =
-        lyrics.any { !it.translation.isNullOrBlank() }
-
-    /**
-     * The lyric page and Live Update already use [lastLyricPositionMs], which filters the small
-     * backwards samples emitted by the player position ticker.  Desktop lyrics animate from each
-     * received position anchor, so feeding them the raw value makes a single backwards sample
-     * visibly replay the current words. Keep all lyric surfaces on the same effective position;
-     * a real seek updates this value immediately in [applySeekSideEffects].
-     */
+    /** Compact outlets use the same service time as visible lyric windows. */
     private fun effectiveLyricPositionMs(): Long {
-        val songKey = currentSong.value?.lyricIdentityKey()
+        val songKey = currentSong.value?.lyricSourceIdentity()
         return if (songKey != null && songKey == lastLyricPositionSongKey) {
             lastLyricPositionMs
         } else {
@@ -1598,8 +1398,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private fun resendSuperLyric(force: Boolean = false) {
         if (!superLyricBridge.isEnabled() || !isPlaying.value) return
         val currentLyrics = loadedLyricsForCurrentSong()
-        val target = compactLyricIndexAt(effectiveLyricPositionMs(), currentLyrics, suppressLeadingZeroLyric)
-        val line = currentLyrics.getOrNull(target.index)?.resolveForCompactVocalRole(target.vocalRole) ?: return
+        val target = compactLyricIndexAt(effectiveLyricPositionMs(), currentLyrics, suppressLeadingZeroLyric, lyricLineEndHoldMs)
+        val line = currentLyrics.getOrNull(target.index) ?: return
         superLyricBridge.sendLyric(line, currentPosition.value, _showLyricTranslation.value && superLyricTranslationEnabled, force)
     }
 
@@ -1609,122 +1409,30 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         vocalRole: CompactVocalRole = CompactVocalRole.PRIMARY
     ) {
         if (!lyricGetterBridge.isEnabled() || !isPlaying.value) return
-        lyricGetterBridge.sendLyric(lyrics.getOrNull(index)?.resolveForCompactVocalRole(vocalRole))
+        lyricGetterBridge.sendLyric(lyrics.getOrNull(index))
     }
 
     private fun resendLyricGetter(force: Boolean = false) {
         if (!lyricGetterBridge.isEnabled() || !isPlaying.value) return
         val currentLyrics = loadedLyricsForCurrentSong()
-        val target = compactLyricIndexAt(effectiveLyricPositionMs(), currentLyrics, suppressLeadingZeroLyric)
-        lyricGetterBridge.sendLyric(currentLyrics.getOrNull(target.index)?.resolveForCompactVocalRole(target.vocalRole), force)
-    }
-
-    private fun setLoadedLyrics(
-        song: Song,
-        loadedLyrics: LoadedLyrics?,
-        notifyExternal: Boolean
-    ) {
-        // Do not expose the old list while the new list is being transformed. The key is set
-        // again only after the display-time offset/blacklist pipeline has completed.
-        _lyricsSongKey.value = null
-        _currentLyricIndex.value = -1
-        lastCompactLyricIndex = -1
-        lastCompactVocalRole = CompactVocalRole.PRIMARY
-        OriginOsMediaIslandLyrics.clear()
-        _loadedLyrics.value = loadedLyrics
-        applyCurrentLyricOffset(song = song, notifyExternal = notifyExternal)
-        _lyricsSongKey.value = song.lyricIdentityKey()
-    }
-
-    private fun applyCurrentLyricOffset(
-        song: Song? = currentSong.value,
-        notifyExternal: Boolean = false
-    ) {
-        if (song == null) {
-            _lyricsSongKey.value = null
-            _currentLyricOffsetMs.value = 0L
-            val prepared = preparePlaybackLyrics(
-                loaded = _loadedLyrics.value,
-                song = null,
-                userOffsetMs = 0L,
-                blacklistRules = lyricBlacklistRules,
-                hideExtraInfo = hideLyricExtraInfo,
-                openingTemplate = lyricOpeningTemplate,
-                openingAsFallback = lyricOpeningAsFallback,
-                preferences = PlaybackDisplayPreferences(ignoreHeaderTags = ignoreLyricHeaderTags)
-            )
-            _preparedLyrics.value = prepared
-            val nextLyrics = prepared.lines
-            if (_lyrics.value != nextLyrics) {
-                _lyrics.value = nextLyrics
-                _currentLyricIndex.value = -1
-                lastCompactLyricIndex = -1
-                lastCompactVocalRole = CompactVocalRole.PRIMARY
-            }
-            return
-        }
-        val offsetMs = lyricOffsetOverrides[song.lyricIdentityKey()] ?: 0L
-        _currentLyricOffsetMs.value = offsetMs
-        val prepared = preparePlaybackLyrics(
-            loaded = _loadedLyrics.value,
-            song = song,
-            userOffsetMs = offsetMs,
-            blacklistRules = lyricBlacklistRules,
-            hideExtraInfo = hideLyricExtraInfo,
-            openingTemplate = lyricOpeningTemplate,
-            openingAsFallback = lyricOpeningAsFallback,
-            preferences = PlaybackDisplayPreferences(ignoreHeaderTags = ignoreLyricHeaderTags)
-        )
-        _preparedLyrics.value = prepared
-        val nextLyrics = prepared.lines
-        val lyricsChanged = _lyrics.value != nextLyrics
-        if (lyricsChanged) {
-            _lyrics.value = nextLyrics
-            _currentLyricIndex.value = -1
-            lastCompactLyricIndex = -1
-            lastCompactVocalRole = CompactVocalRole.PRIMARY
-            suppressLeadingZeroLyric = true
-            updateCurrentLyricIndex()
-            lastTickerPayload = null
-            lastLiveUpdateLyricPayload = null
-            lastBluetoothLyricPayload = null
-        }
-        if (!notifyExternal) return
-        if (lyriconBridge.isEnabled()) lyriconBridge.sendSong(song, loadedLyricsForCurrentSong())
-        superLyricBridge.sendSong(song)
-        if (loadedLyricsForCurrentSong().isEmpty()) {
-            clearExternalLyrics(clearLyricon = false, clearSuperLyricSong = false)
-        } else {
-            resendTickerLyric(force = true)
-            resendLiveUpdateLyric(force = true)
-            resendDesktopLyric()
-            resendSuperLyric(force = true)
-            resendLyricGetter(force = true)
-            resendBluetoothLyric(force = true)
-            scheduleExternalLyricResend()
-        }
+        val target = compactLyricIndexAt(effectiveLyricPositionMs(), currentLyrics, suppressLeadingZeroLyric, lyricLineEndHoldMs)
+        lyricGetterBridge.sendLyric(currentLyrics.getOrNull(target.index), force)
     }
 
     private fun scheduleExternalLyricResend() {
         externalLyricResendJob?.cancel()
-        val scheduledSongKey = currentSong.value?.lyricIdentityKey()
+        val scheduledSongKey = currentSong.value?.lyricSourceIdentity()
         externalLyricResendJob = viewModelScope.launch {
             repeat(3) { attempt ->
                 delay(350L + attempt * 550L)
                 // Skip if song changed since scheduling
-                if (currentSong.value?.lyricIdentityKey() != scheduledSongKey) return@launch
+                if (currentSong.value?.lyricSourceIdentity() != scheduledSongKey) return@launch
                 resendExternalLyrics(force = true)
                 resendBluetoothLyric(force = true)
                 resendLyricGetter(force = true)
             }
         }
     }
-
-    private fun List<LyricLine>.filterBlacklistedLyricLines(): List<LyricLine> =
-        filterBlacklistedLyricLines(lyricBlacklistRules, hideLyricExtraInfo)
-
-    private fun List<LyricLine>.preparedForDisplay(): List<LyricLine> =
-        preparedForDisplay(lyricBlacklistRules, hideLyricExtraInfo)
 
     private fun clearExternalLyrics(clearLyricon: Boolean, clearSuperLyricSong: Boolean) {
         externalLyricResendJob?.cancel()
@@ -1840,8 +1548,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    fun playSong(song: Song) {
-        playerManager.playSong(song)
+    fun playSong(song: Song, startPositionMs: Long? = null) {
+        playerManager.playSong(song, startPositionMs = startPositionMs)
     }
 
     fun playSongPreservingQueue(song: Song) {
@@ -1930,7 +1638,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun applySeekSideEffects(positionMs: Long) {
         manualSeekAfterPreviousButton = true
-        lastLyricPositionSongKey = currentSong.value?.lyricIdentityKey()
+        lastLyricPositionSongKey = currentSong.value?.lyricSourceIdentity()
         lastLyricPositionMs = positionMs
 
         val lyrics = loadedLyricsForCurrentSong()
@@ -1938,13 +1646,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val index = currentLyricIndexAt(
             positionMs = positionMs,
             lyrics = lyrics,
-            suppressLeadingZero = suppressLeadingZero
+            suppressLeadingZero = suppressLeadingZero,
+            lineEndHoldMs = lyricLineEndHoldMs
         ).index
         _currentLyricIndex.value = index
         val compactLine = compactLyricLineAt(
             positionMs = positionMs,
             lyrics = lyrics,
-            suppressLeadingZero = suppressLeadingZero
+            suppressLeadingZero = suppressLeadingZero,
+            lineEndHoldMs = lyricLineEndHoldMs
         )
         PlaybackWidgetUpdater.updateLyrics(
             context = getApplication<Application>(),
@@ -2111,14 +1821,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         // song as the playback service before the player page is shown again.
         playerManager.ensureConnected(refreshStateIfConnected = true)
         startPositionUpdates()
-        val song = currentSong.value ?: return
-        val songKey = song.lyricIdentityKey()
-        if (_lyricsSongKey.value != songKey && !_lyricsLoading.value) {
-            viewModelScope.launch { reloadLyrics(song, force = false) }
-        }
     }
 
     fun livePositionMs(): Long = playerManager.livePositionMs()
+
+    fun lyricPositionMs(): Long = playerManager.lyricPositionMs()
 
     fun playQueueIndex(index: Int, startPlayback: Boolean = true) {
         if (!lazyOnlineQueueController.playIndex(index, shouldPlay = startPlayback)) playerManager.playQueueIndex(index, startPlayback)
@@ -2237,26 +1944,23 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setLyricSourceMode(mode: Int) {
         viewModelScope.launch {
-            _preferTtmlLyrics.value = null
-            settingsManager.setLyricSourceMode(mode)
-            lyricSourceMode = mode.coerceIn(SettingsManager.LYRIC_SOURCE_AUTO, SettingsManager.LYRIC_SOURCE_EMBEDDED)
-            appliedLyricSourceMode = lyricSourceMode
-            currentSong.value?.let { reloadLyrics(it, force = true) }
+            applyLyricSourceModeChange(mode, currentSong.value) { settingsManager.setLyricSourceMode(it) }
         }
     }
 
     fun setLyricFormatPreference(preferTtml: Boolean) {
-        viewModelScope.launch {
-            _preferTtmlLyrics.value = preferTtml
-            currentSong.value?.let { reloadLyrics(it, force = true) }
-        }
+        val key = currentSong.value?.lyricSourceIdentity() ?: return
+        PlaybackLyricStore.submit(LyricPreparationIntent.SelectFormatOverride(key, preferTtml))
     }
 
     fun setCurrentLyricOffsetMs(offsetMs: Long) {
-        val song = currentSong.value ?: return
+        // A deferred MediaItem update can leave the controller on a pre-edit timestamp.
+        val key = selectPublishedLyricsForSong(
+            currentSong.value?.lyricSourceIdentity(), PlaybackLyricStore.state.value
+        )?.offsetKey ?: return
         val safeOffset = offsetMs.coerceIn(-5000L, 5000L)
         viewModelScope.launch {
-            settingsManager.setLyricOffsetOverride(song.lyricIdentityKey(), safeOffset)
+            settingsManager.setLyricOffsetOverride(key, safeOffset)
         }
     }
 
@@ -2284,7 +1988,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         return try {
             val result = write()
             if (result.isSuccess && pauseToken != null &&
-                currentSong.value?.lyricIdentityKey() == song.lyricIdentityKey()
+                currentSong.value.isSamePlaybackIdentity(song)
             ) {
                 refreshCurrentSongAfterExternalEditNow(
                     updatedFromLibrary = result.getOrNull(),
@@ -2302,23 +2006,24 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         awaitArtwork: Boolean
     ) {
         val current = currentSong.value ?: return
-        val updated = updatedFromLibrary
-            ?.takeIf { it.lyricIdentityKey() == current.lyricIdentityKey() }
-            ?: repository.refreshSongAfterExternalEdit(current)
-            ?: current
-        repository.clearMetadataCache(current)
-        repository.clearMetadataCache(updated)
+        if (updatedFromLibrary != null && !current.isSamePlaybackIdentity(updatedFromLibrary)) return
+        val updated = updatedFromLibrary ?: repository.refreshSongAfterExternalEdit(current) ?: current
+        if (!currentSong.value.isSamePlaybackIdentity(updated)) return
+        // Both edit entry points already refreshed the repository snapshot and invalidated caches.
         if (awaitArtwork) {
             playerManager.updateCurrentSongMetadataAndAwaitArtwork(updated)
         } else {
             playerManager.updateCurrentSongMetadata(updated)
         }
-        reloadLyrics(updated, force = true)
+        // A new file revision already triggers a source read. Same-stamp edits still need invalidation.
+        if (updated.dateModified == current.dateModified && updated.fileSize == current.fileSize) {
+            reloadLyrics(updated)
+        }
     }
 
     fun reloadCurrentLyrics() {
         val song = currentSong.value ?: return
-        viewModelScope.launch { reloadLyrics(song, force = true) }
+        reloadLyrics(song)
     }
 
     fun toggleCurrentSongFavorite() {
@@ -2353,69 +2058,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun isFavorite(song: Song?): Boolean =
         song?.playlistIdentityKey()?.let { it in favoriteSongKeys.value } == true
 
-    private suspend fun reloadLyrics(song: Song, force: Boolean = false) {
-        val songKey = song.lyricIdentityKey()
-        if (currentSong.value?.lyricIdentityKey() != songKey) return
-        val requestVersion = lyricLoadVersion.incrementAndGet()
-        _lyricsSongKey.value = null
-        _currentLyricIndex.value = -1
-        lastCompactLyricIndex = -1
-        lastCompactVocalRole = CompactVocalRole.PRIMARY
-        _lyricsLoading.value = true
-        lastTickerPayload = null
-        lastLiveUpdateLyricPayload = null
-        lastBluetoothLyricPayload = null
-        bluetoothLyricRetryJob?.cancel()
-        val loadedLyrics = try {
-            val availability = repository.getLyricFormatAvailability(song)
-            if (lyricLoadVersion.get() != requestVersion) return
-            _lyricFormatAvailability.value = availability
-            val formatOverride = _preferTtmlLyrics.value.takeIf { availability.hasBoth }
-            if (!availability.hasBoth) _preferTtmlLyrics.value = null
-            if (formatOverride != null) {
-                repository.reloadLoadedLyricsByFormat(song, formatOverride)
-            } else if (force) {
-                repository.reloadLoadedLyrics(song, lyricSourceMode)
-            } else {
-                repository.getLoadedLyrics(song, lyricSourceMode)
-            }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Throwable) {
-            AppLogStore.warn(
-                getApplication(),
-                "PlayerLyrics",
-                "Failed to reload lyrics for ${song.title}",
-                error
-            )
-            if (currentSong.value?.lyricIdentityKey() == songKey &&
-                lyricLoadVersion.get() == requestVersion
-            ) {
-                loadedLyricSongKey = songKey
-                setLoadedLyrics(song, null, notifyExternal = false)
-                _lyricsLoading.value = false
-            }
-            return
-        }
-        if (currentSong.value?.lyricIdentityKey() != songKey ||
-            lyricLoadVersion.get() != requestVersion
-        ) return
-        loadedLyricSongKey = songKey
-        setLoadedLyrics(song, loadedLyrics, notifyExternal = false)
-        _lyricsLoading.value = false
-        val displayedLyrics = loadedLyricsForCurrentSong()
-        if (lyriconBridge.isEnabled()) lyriconBridge.sendSong(song, displayedLyrics)
-        superLyricBridge.sendSong(song)
-        if (displayedLyrics.isEmpty()) {
-            clearExternalLyrics(clearLyricon = false, clearSuperLyricSong = false)
-        } else {
-            if (tickerBridge.isEnabled()) resendTickerLyric(force = true)
-            if (liveUpdateLyricEnabled) resendLiveUpdateLyric(force = true)
-            if (desktopLyricBridge.isEnabled()) resendDesktopLyric()
-            if (superLyricBridge.isEnabled()) resendSuperLyric(force = true)
-            if (lyricGetterBridge.isEnabled()) resendLyricGetter(force = true)
-            if (bluetoothLyricEnabled) resendBluetoothLyric(force = true)
-            scheduleExternalLyricResend()
+    private fun reloadLyrics(song: Song) {
+        val key = song.lyricSourceIdentity()
+        if (currentSong.value?.lyricSourceIdentity() == key) {
+            PlaybackLyricStore.submit(LyricPreparationIntent.ForceReload(key))
         }
     }
 
@@ -2747,7 +2393,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
         lastTickerPayload = payload
         val pronunciation = if (statusBarAllowPhoneticEnabled) {
-            lyrics.getOrNull(index)?.resolveForCompactVocalRole(vocalRole)?.pronunciation?.takeIf { it.isNotBlank() }
+            lyrics.getOrNull(index)?.pronunciation?.takeIf { it.isNotBlank() }
         } else {
             null
         }
@@ -2757,6 +2403,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     //endregion
 
     override fun onCleared() {
+        PlaybackLyricCoordinator.detach(this)
         val pendingStatsFlush = playbackStatsTracker.takePendingFlush()
         if (pendingStatsFlush != null) {
             cleanupScope.launch {
@@ -2780,5 +2427,20 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         superLyricBridge.destroy()
         lyriconBridge.destroy()
         playerManager.disconnect()
+    }
+}
+
+internal suspend fun applyLyricSourceModeChange(
+    mode: Int,
+    currentSong: Song?,
+    writeSourceMode: suspend (Int) -> Unit
+) {
+    val safeMode = mode.coerceIn(SettingsManager.LYRIC_SOURCE_AUTO, SettingsManager.LYRIC_SOURCE_EMBEDDED)
+    PlaybackLyricStore.submit(LyricPreparationIntent.ApplySourceMode(safeMode, currentSong?.lyricSourceIdentity()))
+    try {
+        writeSourceMode(safeMode)
+    } catch (t: Throwable) {
+        PlaybackLyricStore.clearPendingSourceMode(safeMode)
+        throw t
     }
 }

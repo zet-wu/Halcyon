@@ -61,7 +61,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableIntStateOf
@@ -99,10 +98,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -132,9 +129,6 @@ import com.ella.music.data.remote.RemoteMusicSourceConfig
 import com.ella.music.viewmodel.MainViewModel
 import com.ella.music.viewmodel.AbRepeatState
 import com.ella.music.viewmodel.PlayerViewModel
-import coil3.compose.AsyncImagePainter
-import coil3.compose.rememberAsyncImagePainter
-import coil3.request.ImageRequest
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 
@@ -332,51 +326,7 @@ internal fun CoverPlayerPage(
     // describes the request/intent to play and remains true while buffering or after a stale
     // controller snapshot, which can make the icon disagree with the sound.
     val visualIsPlaying = isPlaying
-    // While the new track's model is still resolving, keep serving the previous track's
-    // resolved model so cover surfaces never drop to the default placeholder mid-switch.
-    var lastResolvedCoverModel by remember { mutableStateOf<Any?>(null) }
-    val staticCoverPreviewModel by produceState<Any?>(
-        initialValue = resolveCoverPreviewModel(song, null) ?: lastResolvedCoverModel,
-        song?.let {
-            listOf(it.playlistIdentityKey(), it.dateModified, it.fileSize, it.coverUrl).joinToString("|")
-        }
-    ) {
-        value = withContext(Dispatchers.IO) {
-            preferredCoverPreviewModel(
-                originalModel = song?.let(playerViewModel::getOriginalCoverModel),
-                decodedFallback = resolveCoverPreviewModel(song, null)
-            )
-        }
-    }
-    LaunchedEffect(staticCoverPreviewModel) {
-        if (staticCoverPreviewModel != null) lastResolvedCoverModel = staticCoverPreviewModel
-    }
-    // A decoded player bitmap is only a display fallback. Preview and the cover surface must
-    // keep the original file/embedded bytes, otherwise Coil's ORIGINAL request still shows the
-    // downsampled thumbnail (#609).
-    val resolvedStaticCoverPreviewModel = preferredCoverPreviewModel(
-        originalModel = staticCoverPreviewModel,
-        decodedFallback = embeddedCover
-    )
-    // Keep one painter alive above the Apple Music cover/lyrics switch. The two layouts use the
-    // same artwork at different bounds; recreating AsyncImage inside AnimatedContent briefly
-    // cleared the painter and produced a visible flash on tablets.
-    val stableArtworkRequest = remember(context, resolvedStaticCoverPreviewModel) {
-        ImageRequest.Builder(context)
-            .data(resolvedStaticCoverPreviewModel)
-            .size(2048)
-            .build()
-    }
-    val rawArtworkPainter = rememberAsyncImagePainter(model = stableArtworkRequest)
-    // Sticky painter: keeps drawing the previous track's decoded artwork while the next
-    // request is in flight, so switching songs never flashes the empty/default frame.
-    val stableArtworkPainter = remember { RetainedArtworkPainter() }
-    val artworkPainterState by rawArtworkPainter.state.collectAsState()
-    if (artworkPainterState is AsyncImagePainter.State.Success) {
-        stableArtworkPainter.inner = artworkPainterState.painter
-    } else if (stableArtworkRequest.data == null) {
-        stableArtworkPainter.inner = null
-    }
+    val resolvedStaticCoverPreviewModel = currentPlayerArtwork(song)?.previewModel
     // Keep an opened preview as a snapshot.  Changing tracks must update the player behind the
     // dialog, not dismiss or replace the artwork the user is currently inspecting.
     var previewCover by remember { mutableStateOf<PlayerCoverPreview?>(null) }
@@ -670,6 +620,18 @@ internal fun CoverPlayerPage(
         // Credits reserve artwork space, but must not turn the lyric preview into an unusable
         // single strip. Only genuinely compact windows use the compact lyric presentation.
         val compactNonImmersiveLyrics = compactWindow
+        // Tiny windows suppress the preview. Preserve that absence across a load too.
+        val fallbackHeight = if (compactWindow) 40.dp else 150.dp
+        var lastHeight by remember(compactWindow, isSmallWindow) {
+            mutableStateOf(if (isSmallWindow) 0.dp else fallbackHeight)
+        }
+        val miniHeight = when {
+            lyricsLoading -> lastHeight
+            effectiveMiniLyricLine == null -> if (lyrics.isEmpty()) fallbackHeight else 0.dp
+            compactWindow -> miniLyricsCompactHeight(effectiveMiniLyricLine, showTranslation, showPronunciation)
+            else -> miniLyricsPreviewHeight(effectiveMiniLyricLine, showTranslation, showPronunciation, compact = true)
+        }
+        androidx.compose.runtime.SideEffect { lastHeight = miniHeight }
         // The shared player background may be a bright wallpaper or cover.  Its extracted
         // foreground color is not a reliable contrast signal, so use the root safety color
         // consistently for every page component that receives a palette directly.
@@ -780,8 +742,6 @@ internal fun CoverPlayerPage(
                     AlbumArtView(
                         song = song,
                         embeddedCover = embeddedCover,
-                        coverModel = resolvedStaticCoverPreviewModel,
-                        artworkPainter = stableArtworkPainter,
                         cornerRadius = cornerRadius,
                         contentScale = contentScale,
                         showHiResLogo = false,
@@ -1180,7 +1140,6 @@ internal fun CoverPlayerPage(
                     onShowMenu = { lyricMenuExpanded = true },
                     fontFamily = fontFamily,
                     coverModifier = coverModifier,
-                    artworkPainter = stableArtworkPainter,
                     useAppleIcons = appleMusicUseAppleFavorite
                 )
                 BoxWithConstraints(
@@ -1392,7 +1351,6 @@ internal fun CoverPlayerPage(
                     compactWindow = compactWindow,
                     useAppleIcons = appleMusicUseAppleFavorite,
                     coverModifier = coverModifier,
-                    artworkPainter = stableArtworkPainter,
                     annotation = annotation,
                     onArtist = onArtist,
                     onToggleFavorite = onToggleFavorite,
@@ -3432,7 +3390,6 @@ internal fun CoverPlayerPage(
                                 fontFamily = fontFamily,
                                 compactWindow = false,
                                 useAppleIcons = appleMusicUseAppleFavorite,
-                                artworkPainter = stableArtworkPainter,
                                 annotation = annotation,
                                 onArtist = onArtist,
                                 onToggleFavorite = onToggleFavorite,
@@ -3846,7 +3803,6 @@ internal fun CoverPlayerPage(
                             FullBleedCover(
                                 song = song,
                                 embeddedCover = embeddedCover,
-                                coverModel = resolvedStaticCoverPreviewModel,
                                 cornerRadius = immersiveCoverCornerRadius,
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -3906,7 +3862,9 @@ internal fun CoverPlayerPage(
                             PlayerHeaderAction(kind = PlayerHeaderActionKind.More, onClick = onToggleMenu)
                         }
 
-                        if (effectiveMiniLyricLine != null) {
+                        if (lyricsLoading && compactWindow && miniHeight > 0.dp) {
+                            Spacer(Modifier.height(6.dp + miniHeight))
+                        } else if (effectiveMiniLyricLine != null) {
                             Spacer(modifier = Modifier.height(6.dp))
                             MiniLyricsPreview(
                                 lyrics = lyrics,
@@ -3936,21 +3894,7 @@ internal fun CoverPlayerPage(
                                             // therefore unchanged with or without visualization.
                                             Modifier.weight(1f)
                                         } else {
-                                            Modifier.height(
-                                                if (compactWindow) {
-                                                    miniLyricsCompactHeight(
-                                                        effectiveMiniLyricLine,
-                                                        showTranslation,
-                                                        showPronunciation
-                                                    )
-                                                } else {
-                                                    miniLyricsPreviewHeight(
-                                                        effectiveMiniLyricLine,
-                                                        showTranslation,
-                                                        showPronunciation
-                                                    )
-                                                }
-                                            )
+                                            Modifier.height(miniHeight)
                                         }
                                     )
                             )
@@ -3967,7 +3911,7 @@ internal fun CoverPlayerPage(
                                         if (useFlexibleMiniLyricsViewport) {
                                             Modifier.weight(1f)
                                         } else {
-                                            Modifier.height(if (compactWindow) 40.dp else 150.dp)
+                                            Modifier.height(miniHeight)
                                         }
                                     )
                             )
@@ -4154,7 +4098,6 @@ internal fun CoverPlayerPage(
                                 AlbumArtView(
                                     song = song,
                                     embeddedCover = embeddedCover,
-                                    coverModel = resolvedStaticCoverPreviewModel,
                                     cornerRadius = albumCoverCornerRadius,
                                     showHiResLogo = showHiResLogo,
                                     hiResLogoUri = hiResLogoUri,
@@ -4209,8 +4152,7 @@ internal fun CoverPlayerPage(
                                 }
                             }
                         }
-                        val hasMiniLyricBlock = effectiveMiniLyricLine != null ||
-                            (lyrics.isEmpty() && !lyricsLoading)
+                        val hasMiniLyricBlock = miniHeight > 0.dp
                         // Extra room stays above the title/preview pair so the 8.dp lyric
                         // margins stay equal. The footer below this column is measured first,
                         // so the play button keeps the same nav-inset + 8.dp clearance as
@@ -4236,7 +4178,9 @@ internal fun CoverPlayerPage(
                             )
                         }
 
-                        if (effectiveMiniLyricLine != null) {
+                        if (lyricsLoading && hasMiniLyricBlock) {
+                            Spacer(Modifier.height(16.dp + miniHeight))
+                        } else if (effectiveMiniLyricLine != null) {
                             Spacer(modifier = Modifier.height(8.dp))
                             MiniLyricsPreview(
                                 lyrics = lyrics,
@@ -4262,23 +4206,7 @@ internal fun CoverPlayerPage(
                                 modifier = Modifier
                                     .width(nonImmersiveCoverSize)
                                     .align(Alignment.CenterHorizontally)
-                                    .height(
-                                        if (compactNonImmersiveLyrics) {
-                                            miniLyricsCompactHeight(
-                                                effectiveMiniLyricLine,
-                                                showTranslation,
-                                                showPronunciation
-                                            )
-                                        } else {
-                                            miniLyricsPreviewHeight(
-                                                effectiveMiniLyricLine,
-                                                showTranslation,
-                                                showPronunciation,
-                                                // Keep the non-immersive preview height from 1.2.7.
-                                                compact = true
-                                            )
-                                        }
-                                    )
+                                    .height(miniHeight)
                             )
                             // Keep the mini-lyric viewport's outer margins symmetrical. The
                             // lyric renderer owns its internal line spacing; this spacer is only
@@ -4293,7 +4221,7 @@ internal fun CoverPlayerPage(
                                 modifier = Modifier
                                     .width(nonImmersiveCoverSize)
                                     .align(Alignment.CenterHorizontally)
-                                    .height(if (compactNonImmersiveLyrics) 40.dp else 150.dp)
+                                    .height(miniHeight)
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                         } else {
@@ -4680,22 +4608,5 @@ internal fun SpotifyCanvasChromeOverlay() {
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             )
         }
-    }
-}
-
-/**
- * Forwards to the most recently successful [AsyncImagePainter] frame. Track switches build a
- * fresh request painter that starts empty; drawing this wrapper instead keeps the previous
- * track's artwork visible until the replacement decodes.
- */
-@Stable
-private class RetainedArtworkPainter : Painter() {
-    var inner by mutableStateOf<Painter?>(null)
-
-    override val intrinsicSize: androidx.compose.ui.geometry.Size
-        get() = inner?.intrinsicSize ?: androidx.compose.ui.geometry.Size.Unspecified
-
-    override fun DrawScope.onDraw() {
-        inner?.let { painter -> with(painter) { draw(size) } }
     }
 }

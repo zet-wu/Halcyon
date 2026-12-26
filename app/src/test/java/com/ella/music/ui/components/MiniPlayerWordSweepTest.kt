@@ -1,9 +1,12 @@
 package com.ella.music.ui.components
 
+import androidx.compose.ui.graphics.Color
+import com.ella.music.data.model.LyricLine
 import com.ella.music.data.model.LyricRubyPart
 import com.ella.music.data.model.LyricWord
-import com.ella.music.ui.player.shouldSplitForAppleMusicCharacters
-import com.ella.music.ui.player.splitForAppleMusicRuby
+import com.ella.music.data.model.TimedTextPart
+import com.ella.music.ui.player.VocalRenderConfig
+import com.ella.music.ui.player.prepareVocalForRender
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -11,6 +14,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MiniPlayerWordSweepTest {
+
+    @Test
+    fun shortWordGradientClearsBeforeCompletionInBothDirections() {
+        for (rtl in listOf(false, true)) {
+            fun state(time: Long) = miniPlayerWordSweepState(
+                listOf(LyricWord("字", 0L, 10_000L)), floatArrayOf(120f), floatArrayOf(136f),
+                textWidth = 256f, positionMs = time, isRtl = rtl
+            )
+            val mid = state(5_000L)
+            assertEquals(120f, mid.activeWordLeftPx, 0f)
+            assertEquals(136f, mid.activeWordRightPx, 0f)
+            val stops = mid.fillStops(rtl, Color.White, 18f)
+            assertEquals(if (rtl) 0f else 1f, stops.first().second.alpha, 0.001f)
+            assertEquals(if (rtl) 1f else 0f, stops.last().second.alpha, 0.001f)
+            assertTrue(state(9_999L).fillStops(rtl, Color.White, 18f).all { it.second.alpha > 0.99f })
+            assertTrue(state(10_000L).allComplete)
+        }
+    }
 
     @Test
     fun hanabiWordGapKeepsHighlightAnchoredWithoutBleedingIntoNextWord() {
@@ -76,15 +97,32 @@ class MiniPlayerWordSweepTest {
     }
 
     @Test
-    fun explicitRubyWordIsNeverSplitByCharacterOrRubyHelpers() {
-        val rubyWord = LyricWord(
-            text = "花火",
-            startMs = 0L,
+    fun explicitRubyWordIsNeverSplitByFauxTiming() {
+        val ruby = listOf(LyricRubyPart("はなび", 0L, 2_000L))
+        val line = LyricLine(
+            timeMs = 0L,
             endMs = 2_000L,
-            ruby = listOf(LyricRubyPart("はなび", 0L, 2_000L))
+            text = "花火",
+            parts = listOf(
+                TimedTextPart(
+                    from = 0,
+                    until = 2,
+                    text = "花火",
+                    sourceStartMs = 0L,
+                    sourceEndMs = 2_000L,
+                    startMs = 0L,
+                    endMs = 2_000L,
+                    ruby = ruby
+                )
+            )
         )
-        assertFalse(rubyWord.shouldSplitForAppleMusicCharacters(sustainThresholdMs = 500))
-        assertEquals(listOf(rubyWord), listOf(rubyWord).splitForAppleMusicRuby())
+        val prepared = prepareVocalForRender(
+            line,
+            VocalRenderConfig(fauxWordTimingEnabled = true, showRuby = true)
+        )
+        assertEquals(1, prepared.segments.size)
+        assertEquals("花火", prepared.segments.single().text)
+        assertEquals(listOf("はなび"), prepared.segments.single().rubyRuns.map { it.text })
     }
 
     @Test

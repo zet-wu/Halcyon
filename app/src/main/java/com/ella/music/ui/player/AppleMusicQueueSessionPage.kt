@@ -30,7 +30,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -63,7 +62,6 @@ internal fun AppleMusicQueueSessionPage(
     compactWindow: Boolean,
     useAppleIcons: Boolean = false,
     coverModifier: Modifier = Modifier,
-    artworkPainter: Painter? = null,
     annotation: String = "",
     onArtist: () -> Unit = {},
     onToggleFavorite: () -> Unit,
@@ -142,7 +140,6 @@ internal fun AppleMusicQueueSessionPage(
             onShowMenu = onSongInfo,
             fontFamily = fontFamily,
             coverModifier = coverModifier,
-            artworkPainter = artworkPainter,
             useAppleIcons = useAppleIcons
         )
 

@@ -2,6 +2,14 @@
 
 package com.ella.music.ui.player
 
+import com.ella.music.player.PlaybackLyricStore
+import com.ella.music.player.LyricPagePhase
+import com.ella.music.player.lyricPagePhase
+import com.ella.music.player.lyricSourceIdentity
+import com.ella.music.player.selectPublishedLyricsForSong
+import com.ella.music.viewmodel.lyricIdentityKey
+import com.ella.music.data.repository.MusicRepository
+
 import android.app.Activity
 import android.Manifest
 import android.content.ClipData
@@ -206,10 +214,20 @@ fun PlayerScreen(
     val librarySongs by mainViewModel.songs.collectAsState()
     val artistCoverFolderUri by settingsManager.artistCoverFolderUri.collectAsState(initial = "")
     val playlist by playerViewModel.playlist.collectAsState()
-    val lyrics by playerViewModel.lyrics.collectAsState()
-    val lyricsLoading by playerViewModel.lyricsLoading.collectAsState()
-    val lyricFormatAvailability by playerViewModel.lyricFormatAvailability.collectAsState()
-    val preferTtmlLyrics by playerViewModel.preferTtmlLyrics.collectAsState()
+    // Match content and menu to the song in this composition, even if the controller
+    // advances a frame before (or after) the service.
+    val published by PlaybackLyricStore.state.collectAsState()
+    val formats by PlaybackLyricStore.formatState.collectAsState()
+    val lyricKey = currentSong?.lyricSourceIdentity()
+    val lyricContent = selectPublishedLyricsForSong(lyricKey, published)
+    val lyrics = lyricContent?.prepared?.lines.orEmpty()
+    val lyricPhase = lyricPagePhase(lyricKey, lyricContent)
+    val lyricsLoading = lyricPhase != LyricPagePhase.Ready
+    val menu = formats.takeIf {
+        !lyricsLoading && it.songKey == lyricKey && it.sourceVersion == lyricContent?.sourceVersion
+    }
+    val lyricFormatAvailability = menu?.availability ?: MusicRepository.LyricFormatAvailability()
+    val preferTtmlLyrics = menu?.preferTtml
     val currentLyricOffsetMs by playerViewModel.currentLyricOffsetMs.collectAsState()
     val currentLyricIndex by playerViewModel.currentLyricIndex.collectAsState()
     val showLyrics by playerViewModel.showLyrics.collectAsState()
@@ -659,11 +677,12 @@ fun PlayerScreen(
               // With cover colouring off, palette is the neutral variant: dark content on a
               // light player background, white on a dark one (the pre-1.2.3 behaviour). A
               // hardcoded white fallback made light backgrounds unreadable.
+              LocalPlayerArtwork provides songPresentation.artwork,
               LocalPlayerContentColor provides palette.onBackground,
               LocalPlayerTimelinePlaying provides isPlaying,
               LocalPlayerSurfaceActive provides playerVisible,
               LocalPlayerCoverVisualizerHost provides coverVisualizerHost,
-              LocalPlayerLyricPositionProvider provides remember(playerViewModel) { playerViewModel::livePositionMs },
+              LocalPlayerLyricPositionProvider provides remember(playerViewModel) { playerViewModel::lyricPositionMs },
               // #727: lyric-driven scrubs (the opening blank row) write their preview
               // fraction here so every seek bar inside the player shows it.
               LocalPlayerSeekPreviewOverride provides remember { mutableStateOf<Float?>(null) },
@@ -913,7 +932,8 @@ fun PlayerScreen(
                         paletteBitmap = paletteBitmap,
                         songAnnotation = displayAnnotation,
                         lyrics = lyrics,
-                        lyricsLoading = lyricsLoading,
+                        lyricPhase = lyricPhase,
+                        lyricBatch = published.sourceVersion,
                         currentLyricIndex = currentLyricIndex,
                         currentPosition = currentPosition,
                         showLyricTranslation = showLyricTranslation,

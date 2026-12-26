@@ -537,10 +537,8 @@ fun EllaApp(
                     (!handoffPath.isNullOrBlank() && song.path == handoffPath)
             }
             if (handoffSong != null) {
-                playerViewModel.playSong(handoffSong)
-                handoffUri.getQueryParameter("position")?.toLongOrNull()?.let { positionMs ->
-                    playerViewModel.seekTo(positionMs.coerceAtLeast(0L))
-                }
+                val positionMs = handoffUri.getQueryParameter("position")?.toLongOrNull()?.coerceAtLeast(0L)
+                playerViewModel.playSong(handoffSong, startPositionMs = positionMs)
             }
         }
 
@@ -742,6 +740,9 @@ fun EllaApp(
     val miniPlayerLyricSecondary by settingsManager.miniPlayerLyricSecondary.collectAsState(initial = initialUiSettings.miniPlayerLyricSecondary)
     val miniPlayerCoverRotation by settingsManager.miniPlayerCoverRotation.collectAsState(initial = initialUiSettings.miniPlayerCoverRotation)
     val miniPlayerLyricsEnabled by settingsManager.miniPlayerLyricsEnabled.collectAsState(initial = initialUiSettings.miniPlayerLyricsEnabled)
+    val lyricLineEndHoldMs by settingsManager.lyricLineEndHoldMs.collectAsState(
+        initial = SettingsManager.DEFAULT_LYRIC_LINE_END_HOLD_MS
+    )
     val miniPlayerRightButton by settingsManager.miniPlayerRightButton.collectAsState(initial = initialUiSettings.miniPlayerRightButton)
     val miniPlayerSwipeToOpenPlayer by settingsManager.miniPlayerSwipeToOpenPlayer.collectAsState(
         initial = initialUiSettings.miniPlayerSwipeToOpenPlayer
@@ -797,7 +798,8 @@ fun EllaApp(
         com.ella.music.ui.components.resolveMiniPlayerLyricPresentation(
             lyrics = lyrics,
             positionMs = currentPosition,
-            secondaryMode = miniPlayerLyricSecondary
+            secondaryMode = miniPlayerLyricSecondary,
+            lineEndHoldMs = lyricLineEndHoldMs
         )
     } else {
         null
@@ -978,7 +980,7 @@ fun EllaApp(
             }
             CompositionLocalProvider(
                 LocalPlayerMorph provides playerMorph,
-                com.ella.music.ui.player.LocalPlayerLyricPositionProvider provides remember(playerViewModel) { playerViewModel::livePositionMs },
+                com.ella.music.ui.player.LocalPlayerLyricPositionProvider provides remember(playerViewModel) { playerViewModel::lyricPositionMs },
                 LocalAppNavigator provides { route ->
                     if (showPlayerOverlay) {
                         returnToPlayerRoute = currentRouteIdentity

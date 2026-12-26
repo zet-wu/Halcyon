@@ -161,7 +161,6 @@ class ExoPlayerManager(private val context: Context) {
     private var deferredCurrentItemMetadataMediaId: String? = null
     private var currentSongRefreshJob: Job? = null
     private var deferredSeekStateSaveJob: Job? = null
-    private var deferredSeekCommandJob: Job? = null
     private var pendingSeekTargetMs: Long? = null
     // MediaController commands are asynchronous.  Keep the latest user transport intent for a
     // short acknowledgement window so an old isPlaying/playWhenReady callback (or a snapshot
@@ -745,7 +744,8 @@ class ExoPlayerManager(private val context: Context) {
                 pending.startIndex,
                 honorShuffle = pending.honorShuffle,
                 resetQueueLock = pending.resetQueueLock,
-                startPlayback = pending.startPlayback
+                startPlayback = pending.startPlayback,
+                startPositionMs = pending.startPositionMs
             )
         } else {
             isRestoringSavedQueue = true
@@ -798,8 +798,20 @@ class ExoPlayerManager(private val context: Context) {
     }
 
     /** Replaces media URLs while preserving the user's current queue lock. */
-    fun replacePlaylistPreservingQueueLock(songs: List<Song>, startIndex: Int = 0) {
-        setPlaylist(songs, startIndex, honorShuffle = false, resetQueueLock = false)
+    fun replacePlaylistPreservingQueueLock(
+        songs: List<Song>,
+        startIndex: Int = 0,
+        startPositionMs: Long? = null,
+        startPlayback: Boolean = true
+    ) {
+        setPlaylist(
+            songs = songs,
+            startIndex = startIndex,
+            honorShuffle = false,
+            resetQueueLock = false,
+            startPlayback = startPlayback,
+            startPositionMs = startPositionMs
+        )
     }
 
     private fun setPlaylist(
@@ -807,7 +819,8 @@ class ExoPlayerManager(private val context: Context) {
         startIndex: Int,
         honorShuffle: Boolean,
         resetQueueLock: Boolean,
-        startPlayback: Boolean = true
+        startPlayback: Boolean = true,
+        startPositionMs: Long? = null
     ) {
         if (songs.isEmpty()) return
         cancelPendingSeekCommand()
@@ -834,7 +847,9 @@ class ExoPlayerManager(private val context: Context) {
         val prepared = preparePlaybackQueue(songs, requestedIndex, honorShuffle)
         val queueSongs = prepared.songs
         val safeIndex = prepared.startIndex
-        val startPositionMs = queueSongs.getOrNull(safeIndex)?.let(::resumePositionFor) ?: 0L
+        val resolvedStartPositionMs = startPositionMs?.coerceAtLeast(0L)
+            ?: queueSongs.getOrNull(safeIndex)?.let(::resumePositionFor)
+            ?: 0L
         // Repeat-OFF is the app's sequential mode.  The old implementation replaced it with
         // repeat-all whenever a new queue was attached, so selecting a song or rebuilding the
         // queue silently cancelled sequential playback (#634).
@@ -850,7 +865,7 @@ class ExoPlayerManager(private val context: Context) {
 
         val startSong = queueSongs.getOrNull(safeIndex)
         if (startSong != null) {
-            applyOptimisticSong(startSong, startPositionMs, safeIndex)
+            applyOptimisticSong(startSong, resolvedStartPositionMs, safeIndex)
         }
         suppressSongIdentityUntilElapsedRealtime = 0L
 
@@ -866,7 +881,8 @@ class ExoPlayerManager(private val context: Context) {
                 startIndex = safeIndex,
                 honorShuffle = false,
                 resetQueueLock = resetQueueLock,
-                startPlayback = startPlayback
+                startPlayback = startPlayback,
+                startPositionMs = startPositionMs?.coerceAtLeast(0L)
             )
             requestTransportState(target = startPlayback, controller = null)
             _repeatMode.value = requestedRepeatMode
@@ -877,7 +893,7 @@ class ExoPlayerManager(private val context: Context) {
 
         controller.apply {
             repeatMode = requestedRepeatMode
-            setMediaItems(mediaItems, safeIndex, startPositionMs)
+            setMediaItems(mediaItems, safeIndex, resolvedStartPositionMs)
             prepare()
         }
         _repeatMode.value = requestedRepeatMode
@@ -1124,7 +1140,7 @@ class ExoPlayerManager(private val context: Context) {
         }
     }
 
-    fun playQueueIndex(index: Int, startPlayback: Boolean = true) {
+    fun playQueueIndex(index: Int, startPlayback: Boolean = true, startPositionMs: Long? = null) {
         if (index !in playlist.indices) return
         cancelPendingSeekCommand()
         externalSnapshotGuard = null
@@ -1135,9 +1151,10 @@ class ExoPlayerManager(private val context: Context) {
         resetPlayNextForwardStack()
         clearPendingShuffleReorder(disableNativeShuffle = true, clearOriginalOrder = false)
         rememberCurrentSongResumePosition()
-        val resumePosition = resumePositionFor(playlist[index])
+        val targetPosition = startPositionMs?.coerceAtLeast(0L) ?: resumePositionFor(playlist[index])
         _currentQueueIndex.value = index
-        mediaController?.seekTo(index, resumePosition)
+        _currentPosition.value = targetPosition
+        mediaController?.seekTo(index, targetPosition)
         requestTransportState(target = startPlayback, controller = mediaController)
         updateCurrentSong()
         savePlaybackQueue(force = true)
@@ -1358,7 +1375,7 @@ class ExoPlayerManager(private val context: Context) {
 
     //region Transport controls
 
-    fun playSong(song: Song) {
+    fun playSong(song: Song, startPositionMs: Long? = null) {
         // A direct play request for the already-playing identity must keep its actual queue
         // occurrence.  Searching by identity alone would jump from the second duplicate back to
         // the first one.
@@ -1368,9 +1385,16 @@ class ExoPlayerManager(private val context: Context) {
             playlist.indexOfFirst { it.isSamePlaybackIdentity(song) }
         }
         if (index >= 0) {
-            playQueueIndex(index)
+            playQueueIndex(index, startPositionMs = startPositionMs)
         } else {
-            setPlaylist(listOf(song), 0)
+            setPlaylist(
+                songs = listOf(song),
+                startIndex = 0,
+                honorShuffle = true,
+                resetQueueLock = true,
+                startPlayback = true,
+                startPositionMs = startPositionMs
+            )
         }
     }
 
@@ -1428,11 +1452,28 @@ class ExoPlayerManager(private val context: Context) {
         requestTransportState(target = !currentIntent, controller = controller)
     }
 
+    private var lastLyricClockDiagnosticAt = 0L
+    fun lyricPositionMs(): Long {
+        val display = PlaybackClockSource.position() ?: _currentPosition.value
+        if (com.ella.music.BuildConfig.DEBUG) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastLyricClockDiagnosticAt >= 250) {
+                lastLyricClockDiagnosticAt = now
+                val clock = PlaybackClockSource.snapshot
+                Log.d("LyricClock", "controller=${mediaController?.currentPosition} service=${clock?.positionMs} " +
+                    "instance=${clock?.instance} segment=${clock?.segment} request=${clock?.seekRequestId} " +
+                    "extrap=${clock?.canExtrapolate} direct=${clock?.directFollow} " +
+                    "display=$display sinkAge=${clock?.sinkAgeMs} retries=${clock?.pairingRetries} readMs=${clock?.readDurationMs}")
+            }
+        }
+        return display
+    }
+
     /**
-     * Keep the optimistic seek position until the coalesced command reaches the controller.
-     * Must be called on the main
-     * thread (the controller's looper). The [currentPosition] StateFlow is only sampled
-     * periodically, so remote readers (MCP) get a stale value mid-track without this.
+     * Keep the optimistic seek position until the seek command reaches the controller.
+     * Must be called on the main thread (the controller's looper). The [currentPosition]
+     * StateFlow is only sampled periodically, so remote readers get a stale value mid-track
+     * without this.
      */
     fun livePositionMs(): Long =
         pendingSeekTargetMs ?: mediaController?.currentPosition?.coerceAtLeast(0) ?: _currentPosition.value
@@ -2162,6 +2203,7 @@ class ExoPlayerManager(private val context: Context) {
             _currentQueueIndex.value = playlistIndex
         }
 
+        PlaybackLyricCoordinator.onSongUpdated(sourceAwareUpdatedSong)
         _currentSong.value = sourceAwareUpdatedSong
         notificationArtworkCache.remove(current.notificationArtworkKey())
         notificationArtworkCache.remove(sourceAwareUpdatedSong.notificationArtworkKey())
@@ -3168,25 +3210,40 @@ class ExoPlayerManager(private val context: Context) {
      */
     private fun enqueueSeekCommand(target: Long) {
         pendingSeekTargetMs = target
-        deferredSeekCommandJob?.cancel()
-        deferredSeekCommandJob = commandScope.launch {
-            delay(SEEK_COMMAND_COALESCE_MS)
-            flushPendingSeekCommand()
-        }
+        flushPendingSeekCommand()
     }
 
     /** Sends only the newest target from a rapid seek burst before a pause/track switch. */
     private fun flushPendingSeekCommand() {
         val target = pendingSeekTargetMs ?: return
         pendingSeekTargetMs = null
-        deferredSeekCommandJob = null
-        mediaController?.takeIf { it.isConnected }?.seekTo(target)
+        val controller = mediaController?.takeIf { it.isConnected } ?: return
+        val preview = PlaybackClockSource.beginSeekPreview(target)
+        if (preview != null && controller.isSessionCommandAvailable(SessionCommand(APP_SEEK_COMMAND, Bundle.EMPTY))) {
+            val future = controller.sendCustomCommand(SessionCommand(APP_SEEK_COMMAND, Bundle.EMPTY), Bundle().apply {
+                putLong("instance", preview.instance)
+                putLong("request", preview.requestId)
+                putLong("position", target)
+            })
+            future.addListener({
+                val succeeded = runCatching {
+                    !future.isCancelled && future.get().resultCode == androidx.media3.session.SessionResult.RESULT_SUCCESS
+                }.getOrDefault(false)
+                if (!succeeded) {
+                    PlaybackClockSource.cancelSeekPreview(preview.instance, preview.requestId)
+                }
+            }, androidx.core.content.ContextCompat.getMainExecutor(context))
+        } else {
+            if (preview != null) {
+                PlaybackClockSource.cancelSeekPreview(preview.instance, preview.requestId)
+            }
+            controller.seekTo(target)
+        }
     }
 
     private fun cancelPendingSeekCommand() {
+        PlaybackClockSource.cancelRequest()
         pendingSeekTargetMs = null
-        deferredSeekCommandJob?.cancel()
-        deferredSeekCommandJob = null
     }
 
     private fun scheduleSeekStateSave(targetPositionMs: Long) {
@@ -3345,8 +3402,6 @@ class ExoPlayerManager(private val context: Context) {
         // Guard so a seek never lands on the last frame and trips end-of-stream auto-advance.
         const val SEEK_END_GUARD_MS = 600L
         const val SEEK_STATE_SAVE_DEBOUNCE_MS = 220L
-        // Collapse rapid lyric-page taps before they reach the MediaController command queue.
-        const val SEEK_COMMAND_COALESCE_MS = 48L
         const val MOVE_MEDIA_ITEM_RESTORE_LIMIT = 240
         const val REORDER_TIMELINE_QUIET_MAX_MS = 800L
         const val RESUME_POSITION_MIN_MS = 5_000L

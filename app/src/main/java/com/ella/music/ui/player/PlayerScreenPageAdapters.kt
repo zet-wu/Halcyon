@@ -1,5 +1,7 @@
 package com.ella.music.ui.player
 
+import com.ella.music.player.LyricPagePhase
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.widget.Toast
@@ -586,7 +588,8 @@ internal fun LyricsPageContent(
     paletteBitmap: Bitmap?,
     songAnnotation: String,
     lyrics: List<LyricLine>,
-    lyricsLoading: Boolean,
+    lyricPhase: LyricPagePhase,
+    lyricBatch: Long,
     currentLyricIndex: Int,
     currentPosition: Long,
     showLyricTranslation: Boolean,
@@ -646,7 +649,8 @@ internal fun LyricsPageContent(
         paletteBitmap = paletteBitmap,
         annotation = songAnnotation,
         lyrics = lyrics,
-        lyricsLoading = lyricsLoading,
+        lyricPhase = lyricPhase,
+        lyricBatch = lyricBatch,
         currentLyricIndex = currentLyricIndex,
         currentPosition = currentPosition,
         showTranslation = showLyricTranslation,

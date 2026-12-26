@@ -50,11 +50,13 @@ internal fun FullBleedCover(
     contentScale: ContentScale = ContentScale.Crop,
     modifier: Modifier = Modifier
 ) {
-    val resolvedCoverModel = coverModel ?: resolveCoverPreviewModel(song, embeddedCover)
+    val artwork = currentPlayerArtwork(song)
+    val resolvedCoverModel = if (artwork == null) coverModel ?: resolveCoverPreviewModel(song, embeddedCover) else null
     Box(modifier = modifier.background(Color.Black), contentAlignment = Alignment.Center) {
-        if (resolvedCoverModel != null) {
+        if (artwork?.frame != null || resolvedCoverModel != null) {
             PlayerCoverImage(
                 model = resolvedCoverModel,
+                painter = artwork?.frame,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = contentScale,
@@ -130,7 +132,7 @@ internal fun PlayerCoverImage(
             }
             .build()
     }
-    if (model != null) {
+    if (model != null || painter != null) {
         val roundedContentModifier = if (cornerRadius > 0.dp && contentScale == ContentScale.Fit) {
             Modifier.drawWithContent {
                 val aspectRatio = sourceAspectRatio
@@ -201,7 +203,6 @@ internal fun AlbumArtView(
     song: Song?,
     embeddedCover: Bitmap?,
     coverModel: Any? = null,
-    artworkPainter: Painter? = null,
     cornerRadius: Dp = 20.dp,
     contentScale: ContentScale = ContentScale.Fit,
     loadOriginal: Boolean = true,
@@ -209,16 +210,17 @@ internal fun AlbumArtView(
     hiResLogoUri: String = "",
     modifier: Modifier = Modifier
 ) {
-    val resolvedCoverModel = coverModel ?: resolveCoverPreviewModel(song, embeddedCover)
+    val artwork = currentPlayerArtwork(song)
+    val resolvedCoverModel = if (artwork == null) coverModel ?: resolveCoverPreviewModel(song, embeddedCover) else null
 
     Box(
         modifier = modifier,
         contentAlignment = Alignment.Center
     ) {
-        if (resolvedCoverModel != null) {
+        if (artwork?.frame != null || resolvedCoverModel != null) {
             PlayerCoverImage(
                 model = resolvedCoverModel,
-                painter = artworkPainter,
+                painter = artwork?.frame,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = contentScale,

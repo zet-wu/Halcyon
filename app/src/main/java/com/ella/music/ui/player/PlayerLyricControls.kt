@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,6 +25,8 @@ import androidx.compose.ui.unit.sp
 import com.ella.music.R
 import com.ella.music.data.SettingsManager
 import com.ella.music.data.repository.MusicRepository
+import com.ella.music.player.LyricPreparationIntent
+import com.ella.music.player.PlaybackLyricStore
 import com.ella.music.ui.settings.SettingsCardGroup
 import com.ella.music.ui.settings.PlayerLyricDisplayPreferences
 import com.ella.music.ui.settings.SettingsFloatSliderPreference as SliderPreference
@@ -73,6 +76,13 @@ internal fun LyricActionMenu(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settingsManager = remember(context) { SettingsManager.getInstance(context) }
+    val formatState by PlaybackLyricStore.formatState.collectAsState()
+    LaunchedEffect(formatState.songKey, formatState.sourceVersion, formatState.probed) {
+        val activeKey = formatState.songKey
+        if (activeKey != null && !formatState.probed) {
+            PlaybackLyricStore.submit(LyricPreparationIntent.ProbeFormats(activeKey))
+        }
+    }
     val sharedPerspectiveEffect by settingsManager.lyricPerspectiveEffect.collectAsState(initial = perspectiveEffect)
     val pronunciationBelow by settingsManager.lyricPronunciationBelow.collectAsState(initial = false)
     val sustainThresholdMs by settingsManager.appleMusicLyricsSustainThresholdMs.collectAsState(

@@ -97,6 +97,50 @@ class ShuffleQueueTransitionTest {
         assertEquals(true, manager.playWhenReady.value)
     }
 
+    @Test fun handoffAndQualitySwitchApplyExplicitStartPositionAndFollowUpSwitchClearsIt() = withQueue { player, manager, controller ->
+        val queue = field<MutableList<Song>>(manager, "playlist").toList()
+        field<MutableStateFlow<Boolean>>(manager, "_shuffleEnabled").value = false
+
+        // 1. Playing A halfway (60s) -> handoff directly to B in queue at 45s.
+        player.seekTo(0, 60_000L)
+        drainUntil { player.lastPositionMs == 60_000L }
+        manager.playSong(queue[1], startPositionMs = 45_000L)
+        drainUntil { controller.currentMediaItemIndex == 1 && player.lastPositionMs == 45_000L }
+        assertEquals(1, player.currentMediaItemIndex)
+        assertEquals(45_000L, player.lastPositionMs)
+        assertEquals(45_000L, manager.currentPosition.value)
+
+        // 2. Quality switch (replacePlaylistPreservingQueueLock) with resume off restores 37.5s and stays paused.
+        val updatedQueue = queue.mapIndexed { idx, s -> s.copy(path = "/stream/$idx?bitrate=320") }
+        manager.replacePlaylistPreservingQueueLock(
+            songs = updatedQueue,
+            startIndex = 1,
+            startPositionMs = 37_500L,
+            startPlayback = false
+        )
+        drainUntil {
+            controller.currentMediaItemIndex == 1 &&
+                player.lastPositionMs == 37_500L &&
+                !controller.playWhenReady
+        }
+        assertEquals(1, player.currentMediaItemIndex)
+        assertEquals(37_500L, player.lastPositionMs)
+        assertEquals(false, player.playWhenReady)
+
+        // 3. Immediately switching to C starts cleanly at 0ms without carrying B's seek target.
+        manager.playQueueIndex(2)
+        drainUntil { controller.currentMediaItemIndex == 2 && player.lastPositionMs == 0L && controller.playWhenReady }
+        assertEquals(2, player.currentMediaItemIndex)
+        assertEquals(0L, player.lastPositionMs)
+
+        // 4. Handoff to an external song (triggers setPlaylist) lands directly on 45s.
+        val externalSong = Song(9999L, "External", "Artist", "Album", 1L, 180_000L, "/music/ext.flac", "ext.flac")
+        manager.playSong(externalSong, startPositionMs = 45_000L)
+        drainUntil { controller.currentMediaItemIndex == 0 && player.lastPositionMs == 45_000L }
+        assertEquals(45_000L, player.lastPositionMs)
+        assertEquals(45_000L, manager.currentPosition.value)
+    }
+
     private fun withQueue(block: (QueuePlayer, ExoPlayerManager, MediaController) -> Unit) {
         val context = RuntimeEnvironment.getApplication()
         val songs = (0..2).map { i -> Song(8500L + i, "Song $i", "Artist", "Album", 1L, 180_000L,
@@ -146,6 +190,7 @@ class ShuffleQueueTransitionTest {
 
     private class QueuePlayer(items: List<MediaItem>) : SimpleBasePlayer(Looper.getMainLooper()) {
         var queueReplacements = 0
+        var lastPositionMs = 0L
         private var snapshot = State.Builder().setAvailableCommands(Player.Commands.Builder().addAllCommands().build())
             .setPlaylist(items.map(::data)).setCurrentMediaItemIndex(0).setContentPositionMs(0)
             .setPlaybackState(Player.STATE_READY).setPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
@@ -163,6 +208,7 @@ class ShuffleQueueTransitionTest {
         }
         override fun handleSetMediaItems(items: List<MediaItem>, startIndex: Int, startPositionMs: Long): ListenableFuture<*> {
             queueReplacements++
+            lastPositionMs = startPositionMs
             snapshot = snapshot.buildUpon().setPlaylist(items.map(::data)).setCurrentMediaItemIndex(startIndex)
                 .setContentPositionMs(startPositionMs).build()
             return Futures.immediateVoidFuture()
@@ -173,6 +219,7 @@ class ShuffleQueueTransitionTest {
             return Futures.immediateVoidFuture()
         }
         override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
+            lastPositionMs = positionMs
             snapshot = snapshot.buildUpon().setCurrentMediaItemIndex(mediaItemIndex).setContentPositionMs(positionMs).build()
             return Futures.immediateVoidFuture()
         }

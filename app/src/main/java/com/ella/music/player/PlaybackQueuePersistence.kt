@@ -73,7 +73,8 @@ internal data class PendingPlaylist(
     val startIndex: Int,
     val honorShuffle: Boolean = true,
     val resetQueueLock: Boolean = true,
-    val startPlayback: Boolean = true
+    val startPlayback: Boolean = true,
+    val startPositionMs: Long? = null
 )
 
 internal fun shouldHydrateSavedQueue(

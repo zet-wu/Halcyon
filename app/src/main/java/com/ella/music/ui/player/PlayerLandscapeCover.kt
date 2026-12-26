@@ -54,7 +54,6 @@ import com.ella.music.data.model.LyricLine
 import com.ella.music.data.model.Song
 import com.ella.music.data.model.playlistIdentityKey
 import com.ella.music.ui.components.DefaultAlbumCover
-import com.ella.music.ui.components.SafeCoverImage
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
@@ -665,8 +664,6 @@ private fun CompactPhoneLandscapeCoverPlayerPage(
                         )
                     } else if (!canvasFillsPlayer) {
                         PhoneLandscapeCoverImage(
-                            song = song,
-                            embeddedCover = embeddedCover,
                             showHiResLogo = showHiResLogo,
                             hiResLogoUri = hiResLogoUri,
                             modifier = Modifier.fillMaxSize()
@@ -858,27 +855,23 @@ private fun CompactLandscapeIconButton(
 
 @Composable
 private fun PhoneLandscapeCoverImage(
-    song: Song?,
-    embeddedCover: Bitmap?,
     showHiResLogo: Boolean,
     hiResLogoUri: String,
     modifier: Modifier = Modifier
 ) {
-    val coverModel = resolveCoverPreviewModel(song, embeddedCover)
 
     Box(
         modifier = Modifier.playerMorphArtwork().then(modifier).clip(RoundedCornerShape(22.dp)).background(MiuixTheme.colorScheme.surfaceContainer),
         contentAlignment = Alignment.Center
     ) {
-        if (coverModel != null) {
-            SafeCoverImage(
-                model = coverModel,
+        val artwork = LocalPlayerArtwork.current
+        if (artwork?.frame != null) {
+            PlayerCoverImage(
+                model = null,
+                painter = artwork.frame,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-                sizePx = 960,
-                loadOriginal = true,
-                showDefaultPlaceholder = false
+                contentScale = ContentScale.Crop
             )
         } else {
             DefaultAlbumCover(modifier = Modifier.fillMaxSize())

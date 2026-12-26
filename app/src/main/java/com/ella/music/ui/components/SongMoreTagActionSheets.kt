@@ -11,6 +11,7 @@ import com.ella.music.R
 import com.ella.music.data.exception.WritePermissionRequiredException
 import com.ella.music.data.decodeExternalAudioToolCustomApps
 import com.ella.music.data.model.Song
+import com.ella.music.player.isSamePlaybackIdentity
 import com.ella.music.viewmodel.MainViewModel
 import com.ella.music.viewmodel.PlayerViewModel
 import kotlinx.coroutines.CoroutineScope
@@ -116,6 +117,18 @@ internal fun SongMoreTagActionSheets(
             onWritePermissionRequired = onWritePermissionRequired,
             onSave = { tags, cover, coverChanged, keepModifiedTime ->
                 scope.launch {
+                    suspend fun finishSave(updated: Song?) {
+                        if (keepModifiedTime) mainViewModel.keepSongModifiedTime(song)
+                        if (playerViewModel.currentSong.value.isSamePlaybackIdentity(song)) {
+                            val snapshot = if (keepModifiedTime && song.dateModified > 0L) {
+                                updated?.copy(dateModified = song.dateModified)
+                            } else updated
+                            playerViewModel.refreshCurrentSongAfterExternalEdit(snapshot)
+                        }
+                        context.toast(R.string.song_more_metadata_saved)
+                        onMetadataEditorSongChange(null)
+                    }
+
                     val result = mainViewModel.writeSongMetadata(song, tags)
                     if (result.isSuccess) {
                         val coverResult = if (coverChanged) {
@@ -124,9 +137,7 @@ internal fun SongMoreTagActionSheets(
                             Result.success(result.getOrNull())
                         }
                         if (coverResult.isSuccess) {
-                            completeMetadataSave(mainViewModel, song, keepModifiedTime, context) {
-                                onMetadataEditorSongChange(null)
-                            }
+                            finishSave(coverResult.getOrNull())
                         } else {
                             handleMetadataSaveError(
                                 context = context,
@@ -135,9 +146,7 @@ internal fun SongMoreTagActionSheets(
                                 retry = {
                                     val retryResult = mainViewModel.writeSongEmbeddedCover(song, cover)
                                     if (retryResult.isSuccess) {
-                                        completeMetadataSave(mainViewModel, song, keepModifiedTime, context) {
-                                            onMetadataEditorSongChange(null)
-                                        }
+                                        finishSave(retryResult.getOrNull())
                                     } else {
                                         context.toast(retryResult.exceptionOrNull()?.localizedMessage
                                                 ?: context.getString(R.string.song_more_metadata_save_failed))
@@ -160,9 +169,7 @@ internal fun SongMoreTagActionSheets(
                                         Result.success(retryResult.getOrNull())
                                     }
                                     if (coverResult.isSuccess) {
-                                        completeMetadataSave(mainViewModel, song, keepModifiedTime, context) {
-                                            onMetadataEditorSongChange(null)
-                                        }
+                                        finishSave(coverResult.getOrNull())
                                     } else {
                                         context.toast(coverResult.exceptionOrNull()?.localizedMessage
                                                 ?: context.getString(R.string.song_more_metadata_save_failed))
@@ -192,18 +199,6 @@ internal fun SongMoreTagActionSheets(
             onLyricTimingEditorSongChange(null)
         }
     }
-}
-
-private suspend fun completeMetadataSave(
-    mainViewModel: MainViewModel,
-    song: Song,
-    keepModifiedTime: Boolean,
-    context: Context,
-    onDismiss: () -> Unit,
-) {
-    if (keepModifiedTime) mainViewModel.keepSongModifiedTime(song)
-    context.toast(R.string.song_more_metadata_saved)
-    onDismiss()
 }
 
 private fun handleMetadataSaveError(

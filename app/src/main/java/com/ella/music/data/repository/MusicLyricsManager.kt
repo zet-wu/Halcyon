@@ -128,10 +128,10 @@ internal class MusicLyricsManager(
         getLoadedLyrics(song, safeMode)
     }
 
-    suspend fun getLyricFormatAvailability(song: Song): MusicRepository.LyricFormatAvailability = withContext(Dispatchers.IO) {
+    suspend fun getLyricFormatAvailability(song: Song, refresh: Boolean = false): MusicRepository.LyricFormatAvailability = withContext(Dispatchers.IO) {
         val ignoreHeaderTags = settingsManager.ignoreLyricHeaderTags.first()
         val cacheKey = "${song.metadataCacheKey()}:availability:$ignoreHeaderTags"
-        lyricFormatAvailabilityCache[cacheKey]?.let { cached ->
+        if (!refresh) lyricFormatAvailabilityCache[cacheKey]?.let { cached ->
             // Do not retain a temporary "no lyrics" result for a WebDAV song while its
             // cancellable metadata header is still being hydrated.
             if (cached.hasAnyFormat() || !song.isFileLibraryRemoteSong() || song.hasWebDavMetadataCache()) {
@@ -468,6 +468,9 @@ internal class MusicLyricsManager(
             null
         }
     }
+
+    fun awaitingLyricMetadata(song: Song): Boolean =
+        song.isFileLibraryRemoteSong() && !song.hasWebDavMetadataCache()
 
     private fun Song.hasWebDavMetadataCache(): Boolean =
         effectiveLocalPathForMetadataBlocking(settingsManager, httpClient, remoteAudioCacheDir, remoteMetadataHeaderCacheDir) != path

@@ -195,12 +195,6 @@ internal fun PlayerScreenSheetHost(
                 },
                 onDismiss = { onLyricMatchSongChange(null) },
                 onWritePermissionRequired = onWritePermissionRequired,
-                onSongUpdated = {
-                    val current = playerViewModel.currentSong.value
-                    if (current != null && current.path == currentSong.path) {
-                        playerViewModel.reloadCurrentLyrics()
-                    }
-                },
                 onSidecarSaved = { savedSong ->
                     val current = playerViewModel.currentSong.value
                     if (current != null && current.path == savedSong.path) {

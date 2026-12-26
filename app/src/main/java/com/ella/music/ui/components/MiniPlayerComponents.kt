@@ -7,6 +7,8 @@ import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -66,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import com.ella.music.R
 import com.ella.music.data.model.LyricWord
 import com.ella.music.data.model.Song
+import com.ella.music.ui.player.karaokeFillStops
 import kotlinx.coroutines.isActive
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -95,6 +98,7 @@ internal fun MiniPlayerAnimatedText(
         AnimatedContent(
             targetState = textState,
             transitionSpec = { miniPlayerTextTransition(transitionDirection) },
+            contentKey = { it.primaryTransitionKey() },
             label = "MiniPlayerPrimaryText",
             modifier = Modifier.fillMaxWidth()
         ) { state ->
@@ -113,45 +117,36 @@ internal fun MiniPlayerAnimatedText(
                 alignEnd = state.showingLyric && miniPlayerAlignEnd(lyricTiming?.agent)
             )
         }
-        if (textState.scrollSecondary) {
-            AnimatedContent(
-                targetState = textState,
-                transitionSpec = { miniPlayerTextTransition(transitionDirection) },
-                label = "MiniPlayerSecondaryLyric",
-                modifier = Modifier.fillMaxWidth()
-            ) { state ->
-                MiniPlayerTextRow(
-                    text = state.secondary,
-                    explicit = state.secondaryIsExplicit,
-                    fontSize = secondaryFontSize,
-                    fontWeight = FontWeight.Normal,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    enabled = true,
-                    highlightWithProgress = state.highlightSecondaryWithProgress ||
-                        (state.showingLyric && !lyricTiming?.backgroundText.isNullOrBlank()),
-                    fallbackProgress = lyricProgress,
-                    smoothedPositionMs = smoothedPositionMs,
-                    lyricTiming = lyricTiming,
-                    wordTiming = if (state.showingLyric && !lyricTiming?.backgroundText.isNullOrBlank())
-                        lyricTiming.backgroundWords else emptyList(),
-                    alignEnd = state.showingLyric && miniPlayerAlignEnd(lyricTiming?.agent)
-                )
-            }
-        } else {
-            // With original-only lyrics this row is stable song metadata. Keep it anchored while
-            // the primary lyric line transitions instead of sliding the whole two-line column.
+        AnimatedContent(
+            targetState = textState,
+            transitionSpec = {
+                when (resolveMiniPlayerSecondaryTransitionStyle(initialState, targetState)) {
+                    MiniPlayerSecondaryTransitionStyle.NONE ->
+                        EnterTransition.None togetherWith ExitTransition.None using SizeTransform(clip = false)
+                    MiniPlayerSecondaryTransitionStyle.CROSSFADE ->
+                        fadeIn(tween(200)) togetherWith fadeOut(tween(150)) using SizeTransform(clip = false)
+                    MiniPlayerSecondaryTransitionStyle.SLIDE ->
+                        miniPlayerTextTransition(transitionDirection)
+                }
+            },
+            contentKey = { it.secondaryTransitionKey() },
+            label = "MiniPlayerSecondaryLyric",
+            modifier = Modifier.fillMaxWidth()
+        ) { state ->
+            val hasBackgroundText = state.showingLyric && !lyricTiming?.backgroundText.isNullOrBlank()
             MiniPlayerTextRow(
-                text = textState.secondary,
-                explicit = textState.secondaryIsExplicit,
+                text = state.secondary,
+                explicit = state.secondaryIsExplicit,
                 fontSize = secondaryFontSize,
                 fontWeight = FontWeight.Normal,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                enabled = false,
-                highlightWithProgress = false,
+                enabled = state.scrollSecondary,
+                highlightWithProgress = state.scrollSecondary && (state.highlightSecondaryWithProgress || hasBackgroundText),
                 fallbackProgress = lyricProgress,
                 smoothedPositionMs = smoothedPositionMs,
                 lyricTiming = lyricTiming,
-                wordTiming = emptyList<LyricWord>()
+                wordTiming = if (state.scrollSecondary && hasBackgroundText) lyricTiming.backgroundWords else emptyList(),
+                alignEnd = state.scrollSecondary && state.showingLyric && miniPlayerAlignEnd(lyricTiming?.agent)
             )
         }
     }
@@ -558,109 +553,34 @@ private fun AutoScrollingMiniText(
             topLeft = topLeft
         )
         if (hasWordTiming && enabled && highlightWithProgress) {
-            if (isRtl) {
-                val highlightLeft = (sweepState.highlightedLeftPx - offsetPx)
-                    .coerceIn(0f, size.width)
-                if (highlightLeft < size.width) {
-                    val featherWidth = if (sweepState.allComplete || sweepState.inGap || sweepState.activeWordIndex == null) {
-                        0f
-                    } else {
-                        val activeWordFilledPx = (sweepState.activeWordRightPx - sweepState.highlightedLeftPx)
-                            .coerceAtLeast(0f)
-                        with(density) { 18.dp.toPx() }
-                            .coerceAtMost(activeWordFilledPx)
-                            .coerceAtMost(size.width - highlightLeft)
-                    }
-                    val solidHighlightLeft = (highlightLeft + featherWidth).coerceAtMost(size.width)
-                    if (solidHighlightLeft < size.width) {
-                        clipRect(
-                            left = solidHighlightLeft,
-                            top = 0f,
-                            right = size.width,
-                            bottom = size.height
-                        ) {
-                            drawText(
-                                textLayoutResult = textLayout,
-                                color = highlightedColor,
-                                topLeft = topLeft
-                            )
-                        }
-                    }
-                    if (featherWidth > 0f) {
-                        clipRect(
-                            left = highlightLeft,
-                            top = 0f,
-                            right = solidHighlightLeft,
-                            bottom = size.height
-                        ) {
-                            drawText(
-                                textLayoutResult = textLayout,
-                                brush = Brush.horizontalGradient(
-                                    colorStops = arrayOf(
-                                        0f to Color.Transparent,
-                                        1f to highlightedColor
-                                    ),
-                                    // drawText translates its brush with topLeft; clips use viewport coordinates.
-                                    startX = highlightLeft + offsetPx,
-                                    endX = solidHighlightLeft + offsetPx
-                                ),
-                                topLeft = topLeft
-                            )
-                        }
-                    }
-                }
+            val active = sweepState.activeWordIndex != null
+            val solidEdge = if (isRtl) {
+                if (active) sweepState.activeWordRightPx else sweepState.highlightedLeftPx
             } else {
-                val highlightRight = (sweepState.highlightedRightPx - offsetPx)
-                    .coerceIn(0f, size.width)
-                if (highlightRight > 0f) {
-                    // Keep completed words crisp during inter-word gaps and at line end; apply the
-                    // horizontal feather only inside the currently sweeping word so it never bleeds
-                    // into the next unsung word or dims a finished word during a pause.
-                    val featherWidth = if (sweepState.allComplete || sweepState.inGap || sweepState.activeWordIndex == null) {
-                        0f
-                    } else {
-                        val activeWordFilledPx = (sweepState.highlightedRightPx - sweepState.activeWordLeftPx)
-                            .coerceAtLeast(0f)
-                        with(density) { 18.dp.toPx() }
-                            .coerceAtMost(activeWordFilledPx)
-                            .coerceAtMost(highlightRight)
-                    }
-                    val solidHighlightRight = (highlightRight - featherWidth).coerceAtLeast(0f)
-                    if (solidHighlightRight > 0f) {
-                        clipRect(
-                            left = 0f,
-                            top = 0f,
-                            right = solidHighlightRight,
-                            bottom = size.height
-                        ) {
-                            drawText(
-                                textLayoutResult = textLayout,
-                                color = highlightedColor,
-                                topLeft = topLeft
-                            )
-                        }
-                    }
-                    if (featherWidth > 0f) {
-                        clipRect(
-                            left = solidHighlightRight,
-                            top = 0f,
-                            right = highlightRight,
-                            bottom = size.height
-                        ) {
-                            drawText(
-                                textLayoutResult = textLayout,
-                                brush = Brush.horizontalGradient(
-                                    colorStops = arrayOf(
-                                        0f to highlightedColor,
-                                        1f to Color.Transparent
-                                    ),
-                                    startX = solidHighlightRight + offsetPx,
-                                    endX = highlightRight + offsetPx
-                                ),
-                                topLeft = topLeft
-                            )
-                        }
-                    }
+                if (active) sweepState.activeWordLeftPx else sweepState.highlightedRightPx
+            }
+            val edge = (solidEdge - offsetPx).coerceIn(0f, size.width)
+            val left = if (isRtl) edge else 0f
+            val right = if (isRtl) size.width else edge
+            if (right > left) {
+                clipRect(left = left, right = right) {
+                    drawText(textLayoutResult = textLayout, color = highlightedColor, topLeft = topLeft)
+                }
+            }
+            // Clips use viewport coordinates. drawText translates the brush with the text.
+            val wordLeft = sweepState.activeWordLeftPx
+            val wordRight = sweepState.activeWordRightPx
+            if (active && wordRight > offsetPx && wordLeft < offsetPx + size.width) {
+                clipRect(left = wordLeft - offsetPx, right = wordRight - offsetPx) {
+                    drawText(
+                        textLayoutResult = textLayout,
+                        brush = Brush.horizontalGradient(
+                            colorStops = sweepState.fillStops(isRtl, highlightedColor, 18.dp.toPx()),
+                            startX = wordLeft,
+                            endX = wordRight
+                        ),
+                        topLeft = topLeft
+                    )
                 }
             }
         }
@@ -709,6 +629,16 @@ internal data class MiniPlayerWordSweepState(
     val highlightedLeftPx: Float = 0f,
     val activeWordRightPx: Float = 0f
 )
+
+internal fun MiniPlayerWordSweepState.fillStops(
+    isRtl: Boolean,
+    color: Color,
+    featherPx: Float
+): Array<Pair<Float, Color>> {
+    val width = activeWordRightPx - activeWordLeftPx
+    val filled = if (isRtl) activeWordRightPx - highlightedLeftPx else highlightedRightPx - activeWordLeftPx
+    return karaokeFillStops(filled / width, color, isRtl, featherPx / width)
+}
 
 private fun String.isRtlMiniLyricText(): Boolean {
     for (ch in this) {
@@ -810,6 +740,7 @@ internal fun miniPlayerWordSweepState(
     var highlightedRight = 0f
     var activeIndex: Int? = null
     var activeLeft = 0f
+    var activeRight = 0f
     for (index in 0 until count) {
         val word = words[index]
         val wordLeft = minOf(wordLefts[index], wordRights[index])
@@ -827,6 +758,7 @@ internal fun miniPlayerWordSweepState(
                     highlightedRight = edge
                     activeIndex = index
                     activeLeft = wordLeft
+                    activeRight = wordRight
                 }
             }
         }
@@ -841,7 +773,7 @@ internal fun miniPlayerWordSweepState(
         inGap = activeIndex == null && highlightedRight > 0f,
         allComplete = false,
         highlightedLeftPx = 0f,
-        activeWordRightPx = highlightedRight
+        activeWordRightPx = activeRight
     )
 }
 
@@ -950,6 +882,56 @@ private fun miniPingPongMarqueeProgress(
         t < holdMs * 2f + travelMs -> 1f
         else -> 1f - (t - holdMs * 2f - travelMs) / travelMs
     }.coerceIn(0f, 1f)
+}
+
+internal data class MiniPlayerPrimaryTransitionKey(
+    val songId: Long,
+    val primary: String,
+    val showingLyric: Boolean,
+    val primaryIsExplicit: Boolean
+)
+
+internal fun MiniPlayerTextState.primaryTransitionKey(): MiniPlayerPrimaryTransitionKey =
+    MiniPlayerPrimaryTransitionKey(
+        songId = songId,
+        primary = primary,
+        showingLyric = showingLyric,
+        primaryIsExplicit = primaryIsExplicit
+    )
+
+internal data class MiniPlayerSecondaryTransitionKey(
+    val songId: Long,
+    val secondary: String,
+    val scrollSecondary: Boolean,
+    val secondaryIsExplicit: Boolean
+)
+
+internal fun MiniPlayerTextState.secondaryTransitionKey(): MiniPlayerSecondaryTransitionKey =
+    MiniPlayerSecondaryTransitionKey(
+        songId = songId,
+        secondary = secondary,
+        scrollSecondary = scrollSecondary,
+        secondaryIsExplicit = secondaryIsExplicit
+    )
+
+internal enum class MiniPlayerSecondaryTransitionStyle {
+    NONE,
+    CROSSFADE,
+    SLIDE
+}
+
+internal fun resolveMiniPlayerSecondaryTransitionStyle(
+    previous: MiniPlayerTextState,
+    target: MiniPlayerTextState
+): MiniPlayerSecondaryTransitionStyle = when {
+    !previous.scrollSecondary &&
+        !target.scrollSecondary &&
+        previous.songId == target.songId &&
+        previous.secondary == target.secondary -> MiniPlayerSecondaryTransitionStyle.NONE
+    previous.songId == target.songId &&
+        previous.primary == target.primary &&
+        previous.showingLyric == target.showingLyric -> MiniPlayerSecondaryTransitionStyle.CROSSFADE
+    else -> MiniPlayerSecondaryTransitionStyle.SLIDE
 }
 
 internal data class MiniPlayerTextState(

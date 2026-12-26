@@ -1,5 +1,7 @@
 package com.ella.music.data.lyrics.ttml
 
+import com.ella.music.data.lyrics.document.expandedTimingBounds
+
 import com.ella.music.data.lyrics.document.CompanionKind
 import com.ella.music.data.lyrics.document.CompanionOrigin
 import com.ella.music.data.lyrics.document.CompanionTrack
@@ -141,6 +143,18 @@ internal object TtmlReader {
                 null
             }
 
+            val isPureBackgroundParagraph = primaryVocal == null
+            backgrounds.forEach { bg ->
+                val resolvedStart = bg.startMs
+                    ?: (if (isPureBackgroundParagraph) explicitStart else null)
+                    ?: bg.units.mapNotNull { it.startMs }.minOrNull()
+                val resolvedEnd = bg.endMs
+                    ?: (if (isPureBackgroundParagraph) explicitEnd else null)
+                    ?: deriveVocalEndMs(null, bg.units)
+                bg.startMs = resolvedStart
+                bg.endMs = resolvedEnd
+            }
+
             val effectiveStart = explicitStart
                 ?: primaryVocal?.startMs
                 ?: primaryVocal?.units?.mapNotNull { it.startMs }?.minOrNull()
@@ -255,9 +269,11 @@ internal object TtmlReader {
         }
 
         val lines = mutableLines.map { it.toDocumentLine() }
+        fun Vocal.hasTimedContent() = hasExplicitWordTiming() || units.any { unit ->
+            unit.rubies.any { it.startMs != null || it.endMs != null }
+        }
         val hasWordTiming = lines.any { line ->
-            (line.primary?.hasExplicitWordTiming() == true) ||
-                line.backgrounds.any { it.hasExplicitWordTiming() }
+            line.primary?.hasTimedContent() == true || line.backgrounds.any { it.hasTimedContent() }
         }
         val timingKind = when {
             lines.isEmpty() -> LyricTimingKind.NONE
@@ -279,7 +295,7 @@ internal object TtmlReader {
         )
 
         return LoadedLyrics(
-            document = lyricDocument,
+            document = lyricDocument.expandedTimingBounds(),
             source = source,
             findings = findings
         )
@@ -500,7 +516,7 @@ internal object TtmlReader {
         }
 
         val trimmedPlain = primaryPlain.toString().trim()
-        val hasTimedParts = primaryParts.any { it.startMs != null }
+        val hasTimedParts = primaryParts.any { it.startMs != null || it.endMs != null }
         if (hasTimedParts || trimmedPlain.isNotEmpty()) {
             out += HeaderCompanionEntry(
                 forLineKey = forLineKey,
@@ -537,14 +553,14 @@ internal object TtmlReader {
                 }
             }
         }
-        return if (parts.any { it.startMs != null }) trimOuterBlankTrackParts(parts) else emptyList()
+        return if (parts.any { it.startMs != null || it.endMs != null }) trimOuterBlankTrackParts(parts) else emptyList()
     }
 
     private fun collectTrackPartsFromSpan(span: Element, clock: TtmlClock): List<TrackPart> {
         val begin = span.timeAttr("begin", clock)
         val end = span.timeAttr("end", clock)
         val innerSpans = span.childrenElements().filter { it.localTagName() == "span" }
-        if (innerSpans.isNotEmpty() && innerSpans.any { it.timeAttr("begin", clock) != null }) {
+        if (innerSpans.isNotEmpty() && innerSpans.any { it.timeAttr("begin", clock) != null || it.timeAttr("end", clock) != null }) {
             return collectTrackParts(span, clock)
         }
         val text = collectPlainElementText(span)
@@ -553,8 +569,8 @@ internal object TtmlReader {
     }
 
     private fun trimOuterBlankTrackParts(parts: List<TrackPart>): List<TrackPart> =
-        parts.dropWhile { it.startMs == null && it.text.isBlank() }
-            .dropLastWhile { it.startMs == null && it.text.isBlank() }
+        parts.dropWhile { it.startMs == null && it.endMs == null && it.text.isBlank() }
+            .dropLastWhile { it.startMs == null && it.endMs == null && it.text.isBlank() }
 
     private fun collectVocalChildren(
         parent: Element,
@@ -614,15 +630,14 @@ internal object TtmlReader {
                             )
                             val trimmedBgUnits = trimOuterFormattingUnits(bgUnits)
                             if (trimmedBgUnits.any { !it.isLineBreak && it.text.isNotBlank() }) {
-                                val bgStart = child.timeAttr("begin", clock)
-                                    ?: trimmedBgUnits.mapNotNull { it.startMs }.minOrNull()
-                                val bgEnd = deriveVocalEndMs(child.timeAttr("end", clock), trimmedBgUnits)
+                                // Keep only x-bg's own explicit endpoints here; fallback to <p> bounds
+                                // (pure background paragraph) or child word times is resolved once <p> finishes.
                                 backgrounds += MutableVocal(
                                     id = bgId,
                                     sourceXmlId = bgXmlId,
                                     agentIds = bgAgents,
-                                    startMs = bgStart,
-                                    endMs = bgEnd,
+                                    startMs = child.timeAttr("begin", clock),
+                                    endMs = child.timeAttr("end", clock),
                                     units = trimmedBgUnits,
                                     translations = bgInlineTr,
                                     transliterations = aggregateInlineTransliterations(bgInlineRo)
@@ -850,7 +865,7 @@ internal object TtmlReader {
                 val combinedParts = group.flatMap { t ->
                     if (t.parts.isNotEmpty()) t.parts else listOf(TrackPart(text = t.fullText()))
                 }
-                val hasTimed = combinedParts.any { it.startMs != null }
+                val hasTimed = combinedParts.any { it.startMs != null || it.endMs != null }
                 CompanionTrack(
                     kind = CompanionKind.TRANSLITERATION,
                     language = lang,
@@ -944,8 +959,8 @@ internal object TtmlReader {
         val id: String,
         val sourceXmlId: String?,
         val agentIds: List<String>,
-        val startMs: Long?,
-        val endMs: Long?,
+        var startMs: Long?,
+        var endMs: Long?,
         val units: List<TextUnit>,
         val translations: MutableList<CompanionTrack>,
         val transliterations: MutableList<CompanionTrack>

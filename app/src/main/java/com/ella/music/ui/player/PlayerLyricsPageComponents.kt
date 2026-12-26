@@ -20,7 +20,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,7 +48,6 @@ internal fun LyricsPlayerHeader(
     fontFamily: FontFamily? = null,
     modifier: Modifier = Modifier,
     coverModifier: Modifier = Modifier,
-    artworkPainter: Painter? = null,
     useAppleIcons: Boolean = false
 ) {
     // The lyrics header sits outside the player gesture host, so the switches are read here
@@ -67,7 +65,6 @@ internal fun LyricsPlayerHeader(
         AlbumArtView(
             song = song,
             embeddedCover = embeddedCover,
-            artworkPainter = artworkPainter,
             cornerRadius = 12.dp,
             contentScale = ContentScale.Fit,
             modifier = Modifier

@@ -1,4 +1,4 @@
-# 未发布 / Unreleased
+# 1.3.2-beta2
 
 - 安装包标识改为 `com.kifranei.halcyon.player`，与旧版并存时不会互相覆盖；桌面歌词、快捷方式与厂商接力同步指向新标识。
 - Package identifier changed to `com.kifranei.halcyon.player`; it no longer conflicts with the previous build, and desktop lyrics, launcher shortcuts and OEM handoff point at the new ID.
@@ -8,8 +8,20 @@
 - Desktop lyrics (#852): Choose and preview a custom outline color for classic floating lyrics, translations and readings, or restore automatic contrast. The experimental Keep the outro option (#861) fades in the next track after the last vocal and keeps the current track at its original volume until it ends.
 - 歌词海报：时计和电影感主题在对应字词上方居中显示 Ruby 注音，长注音按字词宽度缩放。
 - Lyric posters: Clock and cinematic themes center ruby above the corresponding word and scale long readings to fit.
-- 歌词（#863 后续）：主歌词滚动和逐字扫光跟随同一播放时钟，修复快速点按回跳、迷你播放条滚动时渐变消失及重叠伴唱选错行。支持按时间高亮注音和音译。
-- Lyrics (follow-up to #863): Scrolling and word highlighting now share the playback clock. Fixed jumps after rapid seeks, missing gradients in scrolling mini-player lyrics and incorrect selection of overlapping backing vocals. Timed ruby and transliterations now highlight during playback.
+- 歌词（#863 后续）：主歌词滚动和逐字扫光跟随同一播放时钟，修复快速点按回跳、迷你播放条滚动时渐变消失及重叠伴唱选错行。支持按时间高亮注音和音译。修复迷你播放条歌词和海报歌词光晕在逐字扫光结束时突然变亮的问题。
+- Lyrics (follow-up to #863): Scrolling and word highlighting now share the playback clock. Fixed jumps after rapid seeks, missing gradients in scrolling mini-player lyrics and incorrect selection of overlapping backing vocals. Timed ruby and transliterations now highlight during playback. Fixed a flash in mini-player lyrics and poster lyric glows at the end of each word.
+- 歌词时钟与多轨渲染（#470、#511、#616、#727、#837、#850、#860、#866）：通过音频探针与服务端统一快照同步所有窗口歌词，消除正常播放扫光回退、点行弹回与跨入口不同步；统一单人声投影与渲染管线，支持正文、注音（Ruby）、贴字音译与独立音译各自按真实时间多轨羽化扫光、彩虹同步及按音节触发长音，优化标点/空格加权断行、折行首尾对齐、BiDi 双向混排、前置伴唱排序与迷你播放条副行切换；桌面歌词改为同进程订阅并完整保留注音时间；统一播放页歌词加载协调与封面过渡状态，消除切歌前置格式探测阻塞、冷启动服务接管重复加载、加载闪圈及迷你歌词区布局跳动。
+- Lyric clock and multi-track rendering (#470, #511, #616, #727, #837, #850, #860, #866): Unified audio clock probing and service snapshots keep all lyric surfaces in sync, eliminating playback sweep regressions and seek bounce-backs. Unified single-vocal projection and rendering support independent feathered timed sweeps for body, Ruby, aligned pronunciation and separate pronunciation, rainbow sync, syllable-gated sustain glow, punctuation/space-weighted wrapping with flush wrap alignment, UAX #9 BiDi ordering, pre-lead backing vocal ordering and smooth mini-player secondary transitions. Desktop lyrics now subscribe in-process and preserve per-syllable Ruby timing. Unified playback lyric loading coordination and cover transition state eliminate pre-load format probing stalls, redundant service-takeover reloads, brief loading-spinner flashes and mini-lyric layout jumps on track switches.
+- 播放中编辑歌曲标签后，歌词会及时刷新。修复切歌时实时通知和小米超级岛短暂显示上一首封面的问题。
+- Lyrics now refresh after you edit tags during playback. Fixed live notifications and Xiaomi Super Island briefly showing the previous track’s artwork after a track change.
+- 歌词设置与术语：新增「歌词行结束后高亮时间」设置（关闭、100–3000 ms 或直到下一行开始，全原生出口与 Web 播放器同步生效）；紧凑与宽屏布局独立保存伴唱字号；10 种语言界面统一将副行读音写作「音译」、字词上方读音写作「注音（Ruby）」。
+- Lyric settings and terminology: Added a configurable post-line highlight duration (off, 100–3000 ms, or until the next line starts) shared across all native outlets and the Web player, independent backing-vocal font sizes for compact and wide layouts, and consistent Pronunciation vs. Ruby terminology across all 10 locales.
+- 海报歌词与桌面海报浮窗：重构回环、时计、凝彩、绘光、商籁与流岚六套海报主题，补齐多轨读音扫光、长句运镜、三声部叠唱路由与行尾暗化，修复静态夹缝丢字、流岚字号重复缩放、切入焦点骤暗与出间奏底部旧译文回闪；桌面海报浮窗（凝彩、绘光、商籁）同步读音开关并支持按实际字色自适应描边与投影。
+- Lyric posters and desktop poster overlays: Refactored Orbit, Clock, Color Field, Glow, Sonnet and Flow on a shared poster lyric engine with multi-track reading sweeps, long-line panning, 3-part overlap routing and post-line dimming, fixing static-gap text drops, Flow font-scale doubling, focus handoff dimming and post-interlude companion flashes. Desktop poster overlays now sync reading options and resolve outlines and shadows per ink color.
+- Oboe 音频输出：支持倍速与变调播放（1.0x 原速保持零拷贝直通，兼容 8/24/32-bit PCM 与 USB 独占模式），并在切速缓冲排空期间与歌词时钟保持同步。
+- Oboe audio output: Added speed and pitch support (zero-copy bypass at 1.0x, compatible with 8/24/32-bit PCM and USB exclusive mode) with position checkpoints synced to the lyric playback clock during speed transitions.
+- Web 播放器：保留 `/api/lyrics/{id}` v1 兼容，新增 `?v=2` 独立人声接口并拆分本地离线前端，支持多人声并行扫光、零时长瞬亮与点击/键盘跳转。
+- Web player: Preserved `/api/lyrics/{id}` v1 compatibility while adding a `?v=2` per-vocal endpoint and a local offline frontend with parallel multi-vocal sweeps, zero-duration flash and click/keyboard seeking.
 
 # 1.3.2-beta1
 

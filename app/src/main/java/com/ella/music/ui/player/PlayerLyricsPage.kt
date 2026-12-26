@@ -1,6 +1,10 @@
 package com.ella.music.ui.player
 
+import com.ella.music.player.LyricPagePhase
+
 import android.graphics.Bitmap
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.delay
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
@@ -34,6 +38,7 @@ import com.ella.music.data.SettingsManager
 import com.ella.music.data.model.LyricLine
 import com.ella.music.data.model.Song
 import com.ella.music.data.repository.MusicRepository
+import com.ella.music.player.lyricSourceIdentity
 import com.ella.music.ui.components.EllaCenteredLoadingIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import kotlin.math.abs
@@ -45,7 +50,8 @@ internal fun LyricsPlayerPage(
     paletteBitmap: Bitmap?,
     annotation: String,
     lyrics: List<LyricLine>,
-    lyricsLoading: Boolean,
+    lyricPhase: LyricPagePhase,
+    lyricBatch: Long,
     currentLyricIndex: Int,
     currentPosition: Long,
     showTranslation: Boolean,
@@ -203,8 +209,22 @@ internal fun LyricsPlayerPage(
                     .clipToBounds()
             ) {
                 when {
-                    lyricsLoading -> {
-                        EllaCenteredLoadingIndicator(modifier = Modifier.fillMaxSize())
+                    lyricPhase == LyricPagePhase.AwaitingSong -> {
+                        val awaitingKey = song?.lyricSourceIdentity()
+                        var show by remember(awaitingKey) { mutableStateOf(false) }
+                        LaunchedEffect(awaitingKey) {
+                            delay(700L)
+                            show = true
+                        }
+                        if (show) EllaCenteredLoadingIndicator(modifier = Modifier.fillMaxSize())
+                    }
+                    lyricPhase == LyricPagePhase.Loading -> {
+                        var show by remember(lyricBatch) { mutableStateOf(false) }
+                        LaunchedEffect(lyricBatch) {
+                            delay(260L)
+                            show = true
+                        }
+                        if (show) EllaCenteredLoadingIndicator(modifier = Modifier.fillMaxSize())
                     }
                     lyrics.isEmpty() -> {
                         Text(

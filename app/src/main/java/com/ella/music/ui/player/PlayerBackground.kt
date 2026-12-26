@@ -5,25 +5,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 
-/**
- * Presentation state blanks artwork while the next song's cover loads so a stale cover can never
- * sit beside the new title. Backgrounds are abstract, so they instead keep the last resolved
- * bitmap — switching tracks then crossfades inside the same flow surface instead of unmounting
- * it and cold-starting on a blank frame.
- */
+/** A resolved absence must clear the previous background, including after a queue reset. */
 @Composable
-internal fun rememberRetainedFlowCover(incomingCover: Bitmap?): Bitmap? {
-    val retained by produceState<Bitmap?>(initialValue = incomingCover, incomingCover) {
-        if (incomingCover != null) value = incomingCover
-    }
-    return retained
+internal fun playerFlowCover(incomingCover: Bitmap?): Bitmap? {
+    val artwork = LocalPlayerArtwork.current ?: return incomingCover
+    return artwork.background
 }
 
 @Composable
@@ -82,7 +73,7 @@ internal fun SharedPlayerPageBackground(
     modifier: Modifier = Modifier
 ) {
     val useCustomPlayerBackground = playerBackgroundEnabled && playerBackgroundUri.isNotBlank() && !useBlurBackground
-    val flowCover = rememberRetainedFlowCover(embeddedCover ?: paletteBitmap)
+    val flowCover = playerFlowCover(embeddedCover ?: paletteBitmap)
     when {
         useCustomPlayerBackground -> PlayerCustomBackground(
             uri = playerBackgroundUri,
